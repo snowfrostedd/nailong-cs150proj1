@@ -1,0 +1,40 @@
+# syntax.kl
+# The AST: what a parsed MiniTS program looks like as KLang data.
+include "common.kl";
+
+# A "binding" below is a record { key = name, value = ... }.
+
+# Types (used for annotations AND for the type checker's answers)
+type Type
+  = NumberType
+  | BooleanType
+  | StringType
+  | NullType
+  | FunType (List {key: String, value: Type}) Type
+  | RecordType (List {key: String, value: Type});
+
+# Expressions. Operators are kept as plain strings such as "+" or "===".
+type Expr
+  = NumberLit Float
+  | StringLit String
+  | BoolLit Bool
+  | NullLit
+  | Var String
+  | Assign String Expr
+  | Unary String Expr
+  | Binary String Expr Expr
+  | Fun (List {key: String, value: Type}) Type Expr
+  | Call Expr (List Expr)
+  | Record (List {key: String, value: Expr})
+  | Field Expr String;
+
+# Statements
+type Stmt
+  = Let String Expr
+  | LetAnn String Type Expr
+  | ExprStmt Expr
+  | Block (List Stmt)
+  | If Expr Stmt Stmt
+  | While Expr Stmt;
+
+type Program = Program (List Stmt);

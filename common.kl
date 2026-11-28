@@ -1,0 +1,124 @@
+# common.kl
+# Small helpers that every other file uses.
+# Include chain used in this project (each file includes the one before it):
+#   common.kl <- syntax.kl <- parser.kl <- checker.kl <- eval.kl <- minits.kl <- tests.kl
+
+# In func-dynamic, Option and Result are ordinary tagged unions that we define ourselves.
+type Option t = Some t | None;
+type Result a e = Ok a | Err e;
+
+# assert :: String -> Bool -> Bool
+let assert label condition =
+  if condition then
+    true
+  else {
+    eprint (str_concat "FAIL: " (str_concat label "\n"));
+    exit 1
+  };
+
+# not :: Bool -> Bool
+let not b = if b then false else true;
+
+# append :: [a] -> [a] -> [a]
+let append xs ys =
+  match xs {
+    [] => ys;
+    x :: rest => x :: append rest ys;
+  };
+
+# length :: [a] -> Int
+let length xs =
+  match xs {
+    [] => 0;
+    _ :: rest => 1 + length rest;
+  };
+
+# map :: (a -> b) -> [a] -> [b]
+let map f xs =
+  match xs {
+    [] => [];
+    x :: rest => f x :: map f rest;
+  };
+
+# member :: a -> [a] -> Bool
+let member value xs =
+  match xs {
+    [] => false;
+    x :: rest =>
+      if x == value then true else member value rest;
+  };
+
+# joinStrings :: [String] -> String
+let joinStrings strings =
+  match strings {
+    [] => "";
+    s :: rest => str_concat s (joinStrings rest);
+  };
+
+# indexOfChar :: String -> String -> Int
+# Position of the one-character string c inside text, or -1 if it is not there.
+let indexOfChar c text =
+  let go i =
+    if i >= str_len text then
+      -1
+    else if str_at text i == c then
+      i
+    else
+      go (i + 1)
+  in
+  go 0;
+
+# ---------------------------------------------------------------
+# Scopes. Used for BOTH the type environment (Gamma) and the runtime
+# environment (rho).
+#   binding = { key = "x", value = ... }
+#   scope   = a list of bindings
+#   env     = a list of scopes, innermost scope FIRST
+# ---------------------------------------------------------------
+
+# findBinding :: k -> [{key, value}] -> Option v
+let findBinding key bindings =
+  match bindings {
+    [] => None;
+    binding :: rest =>
+      if binding.key == key then Some (binding.value) else findBinding key rest;
+  };
+
+# lookup :: String -> [[{key, value}]] -> Option v   (innermost scope first)
+let lookup key scopes =
+  match scopes {
+    [] => None;
+    scope :: outer =>
+      match findBinding key scope {
+        Some value => Some value;
+        None => lookup key outer;
+      };
+  };
+
+# isLocal :: String -> [[{key, value}]] -> Bool   (is key in the INNERMOST scope?)
+let isLocal key scopes =
+  match scopes {
+    [] => false;
+    scope :: _ =>
+      match findBinding key scope {
+        Some _ => true;
+        None => false;
+      };
+  };
+
+# pushScope :: env -> env   (a new, empty, innermost scope)
+let pushScope scopes = [] :: scopes;
+
+# extend :: String -> v -> env -> env   (add one binding to the innermost scope)
+let extend key value scopes =
+  match scopes {
+    [] => [[{ key = key, value = value }]];
+    scope :: outer => ({ key = key, value = value } :: scope) :: outer;
+  };
+
+# extendAll :: [{key, value}] -> env -> env
+let extendAll bindings scopes =
+  match bindings {
+    [] => scopes;
+    binding :: rest => extendAll rest (extend binding.key binding.value scopes);
+  };

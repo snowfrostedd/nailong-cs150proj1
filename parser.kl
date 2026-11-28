@@ -1,0 +1,576 @@
+# parser.kl
+# A text-based parser: it reads the source string directly (no tokenizer).
+include "syntax.kl";
+
+# ParseError message offset line column
+type ParseError = ParseError String Int Int Int;
+
+# =====================================================================
+# PART 1: the parser state and the primitive parsers
+# =====================================================================
+# A parser is a function:   state -> Ok { value, rest }  or  Err ParseError
+# The state is a record { src = whole source text, pos = cursor, line, col }.
+# A failed parser never changes anything: the caller still holds the old state,
+# so "backtracking" just means trying another parser on the same state.
+
+let startState source = { src = source, pos = 0, line = 1, col = 1 };
+
+# peekAt :: State -> Int -> String
+# The character `offset` places after the cursor ("" if that is past the end).
+let peekAt state offset =
+  if state.pos + offset >= str_len state.src then
+    ""
+  else
+    str_at state.src (state.pos + offset);
+
+# advance :: State -> State   (move the cursor one character forward)
+let advance state =
+  if peekAt state 0 == "\n" then
+    { src = state.src, pos = state.pos + 1, line = state.line + 1, col = 1 }
+  else
+    { src = state.src, pos = state.pos + 1, line = state.line, col = state.col + 1 };
+
+let parseError message state =
+  Err (ParseError message state.pos state.line state.col);
+
+# skipComment :: State -> State   (skip up to the end of the line)
+let skipComment state =
+  let c = peekAt state 0 in
+  if c == "" || c == "\n" then state else skipComment (advance state);
+
+# skipSpaces :: State -> State   (spaces, tabs, line breaks, // comments)
+let skipSpaces state =
+  let c = peekAt state 0 in
+  if c == " " || c == "\t" || c == "\n" || c == "\r" then
+    skipSpaces (advance state)
+  else if c == "/" && peekAt state 1 == "/" then
+    skipSpaces (skipComment state)
+  else
+    state;
+
+# succeed: a parser that consumes nothing and returns value
+let succeed value state = Ok ({ value = value, rest = state });
+
+# satisfy: consume ONE character if test says yes
+let satisfy test expected state =
+  let c = peekAt state 0 in
+  if c != "" && test c then
+    Ok ({ value = c, rest = advance state })
+  else
+    parseError (str_concat "expected " expected) state;
+
+# charP: consume exactly the character c
+let charP c state =
+  satisfy (fn x => x == c) (str_concat "'" (str_concat c "'")) state;
+
+# textP: consume exactly the text `word`. On failure the error points at the START.
+let textP word state =
+  let go i current =
+    if i >= str_len word then
+      Ok ({ value = word, rest = current })
+    else if peekAt current 0 == str_at word i then
+      go (i + 1) (advance current)
+    else
+      parseError (str_concat "expected '" (str_concat word "'")) state
+  in
+  go 0 state;
+
+# endOfInput: succeeds only when nothing is left
+let endOfInput state =
+  if peekAt state 0 == "" then
+    Ok ({ value = unit, rest = state })
+  else
+    parseError "unexpected input, expected end of input" state;
+
+# =====================================================================
+# PART 2: the combinators
+# =====================================================================
+
+# bind (sequencing): run parser, then give its value to `next`, which returns the next parser.
+let bind parser next state =
+  match parser state {
+    Err e => Err e;
+    Ok r => next r.value r.rest;
+  };
+
+# lexeme: run parser, then skip the whitespace/comments after it
+let lexeme parser state =
+  match parser state {
+    Err e => Err e;
+    Ok r => Ok ({ value = r.value, rest = skipSpaces r.rest });
+  };
+
+# symbol: literal text followed by skipped whitespace
+let symbol word state = lexeme (textP word) state;
+
+# furthest: of two errors, keep the one that got further into the text
+let furthest first second =
+  match first {
+    ParseError _ p1 _ _ =>
+      match second {
+        ParseError _ p2 _ _ => if p2 > p1 then second else first;
+      };
+  };
+
+# firstOf (alternatives): try each parser on the SAME state until one succeeds
+let firstOf parsers state =
+  match parsers {
+    [] => parseError "unexpected input" state;
+    parser :: others =>
+      match parser state {
+        Ok r => Ok r;
+        Err first =>
+          match others {
+            [] => Err first;
+            _ :: _ =>
+              match firstOf others state {
+                Ok r => Ok r;
+                Err second => Err (furthest first second);
+              };
+          };
+      };
+  };
+
+# expecting: if a parser failed without getting anywhere, give a friendlier message
+let expecting what result state =
+  match result {
+    Ok r => Ok r;
+    Err e =>
+      match e {
+        ParseError _ position _ _ =>
+          if position == state.pos then
+            parseError (str_concat "expected " what) state
+          else
+            Err e;
+      };
+  };
+
+# option (optional input): if parser fails, succeed with `default` and consume nothing
+let option parser default state =
+  match parser state {
+    Ok r => Ok r;
+    Err _ => Ok ({ value = default, rest = state });
+  };
+
+# many (repetition): zero or more times. Stops if the parser fails OR makes no progress.
+let many parser state =
+  match parser state {
+    Err _ => Ok ({ value = [], rest = state });
+    Ok r =>
+      if r.rest.pos == state.pos then
+        Ok ({ value = [], rest = state })
+      else
+        match many parser r.rest {
+          Err e => Err e;
+          Ok more => Ok ({ value = r.value :: more.value, rest = more.rest });
+        };
+  };
+
+let many1 parser state =
+  bind parser (fn first =>
+  bind (many parser) (fn others =>
+  succeed (first :: others))) state;
+
+# moreItems: (separator item)*  -- after a separator the item is REQUIRED
+let moreItems item separator state =
+  match separator state {
+    Err _ => Ok ({ value = [], rest = state });
+    Ok sep =>
+      match item sep.rest {
+        Err e => Err e;
+        Ok next =>
+          match moreItems item separator next.rest {
+            Err e => Err e;
+            Ok others => Ok ({ value = next.value :: others.value, rest = others.rest });
+          };
+      };
+  };
+
+# sepBy (separated list): zero or more items separated by separator
+let sepBy item separator state =
+  match item state {
+    Err _ => Ok ({ value = [], rest = state });
+    Ok first =>
+      match moreItems item separator first.rest {
+        Err e => Err e;
+        Ok others => Ok ({ value = first.value :: others.value, rest = others.rest });
+      };
+  };
+
+# =====================================================================
+# PART 3: words, numbers, strings
+# =====================================================================
+let identStart = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_";
+let identRest = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_0123456789";
+let digitChars = "0123456789";
+let reservedWords = ["let", "if", "else", "while", "true", "false", "null", "number", "boolean", "string"];
+
+let isIdentChar c = indexOfChar c identRest >= 0;
+let isDigit c = indexOfChar c digitChars >= 0;
+
+# identifierText: [A-Za-z_][A-Za-z0-9_]*  (no skipping, no reserved-word check)
+let identifierText state =
+  bind (satisfy (fn c => indexOfChar c identStart >= 0) "an identifier") (fn first =>
+  bind (many (satisfy isIdentChar "an identifier character")) (fn others =>
+  succeed (joinStrings (first :: others)))) state;
+
+# identifier: a name that is not reserved
+let identifier state =
+  match identifierText state {
+    Err e => Err e;
+    Ok r =>
+      if member r.value reservedWords then
+        parseError (str_concat "'" (str_concat r.value "' is a reserved word")) state
+      else
+        Ok ({ value = r.value, rest = skipSpaces r.rest });
+  };
+
+# keyword: the word must NOT be followed by an identifier character ("letter" is not "let" + "ter")
+let keyword word state =
+  match textP word state {
+    Err e => Err e;
+    Ok r =>
+      if isIdentChar (peekAt r.rest 0) then
+        parseError (str_concat "expected '" (str_concat word "'")) state
+      else
+        Ok ({ value = word, rest = skipSpaces r.rest });
+  };
+
+let keywordValue word result state =
+  bind (keyword word) (fn _ => succeed result) state;
+
+# equalsSign: "=" that is NOT the start of "===" or "=>"
+let equalsSign state =
+  match textP "=" state {
+    Err e => Err e;
+    Ok r =>
+      if peekAt r.rest 0 == "=" || peekAt r.rest 0 == ">" then
+        parseError "expected '='" state
+      else
+        Ok ({ value = "=", rest = skipSpaces r.rest });
+  };
+
+# digitsToFloat: ["1","2","5"] -> 125.0
+let digitsToFloat acc digits =
+  match digits {
+    [] => acc;
+    d :: rest => digitsToFloat (acc *. 10.0 +. int_to_float (indexOfChar d digitChars)) rest;
+  };
+
+let powerOfTen k =
+  if k <= 0 then 1.0 else 10.0 *. powerOfTen (k - 1);
+
+# rawNumber: [0-9]+(\.[0-9]+)?   returns a Float
+let rawNumber state =
+  bind (many1 (satisfy isDigit "a digit")) (fn whole =>
+  bind (option (bind (charP ".") (fn _ => many1 (satisfy isDigit "a digit"))) []) (fn fraction =>
+  succeed (digitsToFloat 0.0 (append whole fraction) /. powerOfTen (length fraction)))) state;
+
+let numberLiteral state =
+  match rawNumber state {
+    Err e => Err e;
+    Ok r =>
+      if r.value -. r.value == 0.0 then
+        Ok ({ value = NumberLit r.value, rest = skipSpaces r.rest })
+      else
+        parseError "number literal is too large" state;
+  };
+
+# readString: read the characters of a string up to the closing quote, decoding escapes
+let readString acc state =
+  let c = peekAt state 0 in
+  if c == "" then
+    parseError "unterminated string" state
+  else if c == "\"" then
+    Ok ({ value = acc, rest = advance state })
+  else if c == "\n" then
+    parseError "newline inside a string" state
+  else if c == "\\" then
+    (let e = peekAt state 1 in
+     let after = advance (advance state) in
+     if e == "n" then readString (str_concat acc "\n") after
+     else if e == "r" then readString (str_concat acc "\r") after
+     else if e == "t" then readString (str_concat acc "\t") after
+     else if e == "\"" then readString (str_concat acc "\"") after
+     else if e == "\\" then readString (str_concat acc "\\") after
+     else parseError "unknown escape sequence" state)
+  else
+    readString (str_concat acc c) (advance state);
+
+let stringLiteral state =
+  match charP "\"" state {
+    Err e => Err e;
+    Ok opening =>
+      match readString "" opening.rest {
+        Err e => Err e;
+        Ok body => Ok ({ value = StringLit body.value, rest = skipSpaces body.rest });
+      };
+  };
+
+# =====================================================================
+# PART 4: types   Type ::= PrimitiveType | FunctionType | RecordType
+# =====================================================================
+
+# labelled: Identifier ":" <something>   returns { key = name, value = something }
+# (used for parameters, type parameters, type fields and record fields)
+let labelled valueParser state =
+  bind identifier (fn name =>
+  bind (symbol ":") (fn _ =>
+  bind valueParser (fn value =>
+  succeed ({ key = name, value = value })))) state;
+
+let primitiveType state =
+  firstOf [
+    keywordValue "number" NumberType,
+    keywordValue "boolean" BooleanType,
+    keywordValue "string" StringType,
+    keywordValue "null" NullType
+  ] state;
+
+# ty is the "Type" parser itself, handed in so this function can call it (nested types)
+let functionType ty state =
+  bind (symbol "(") (fn _ =>
+  bind (sepBy (labelled ty) (symbol ",")) (fn params =>
+  bind (symbol ")") (fn _ =>
+  bind (symbol "=>") (fn _ =>
+  bind ty (fn result =>
+  succeed (FunType params result)))))) state;
+
+# "{" (TypeField (";" TypeField)* ";"?)? "}"
+let recordType ty state =
+  bind (symbol "{") (fn _ =>
+  bind (many (bind (labelled ty) (fn field => bind (symbol ";") (fn _ => succeed field)))) (fn fields =>
+  bind (option (bind (labelled ty) (fn field => succeed [field])) []) (fn lastField =>
+  bind (symbol "}") (fn _ =>
+  succeed (RecordType (append fields lastField)))))) state;
+
+let parseType state =
+  expecting "a type"
+    (firstOf [ primitiveType, functionType parseType, recordType parseType ] state)
+    state;
+
+# =====================================================================
+# PART 5: expressions (loosest operator first, see the grammar)
+# =====================================================================
+# `expr` is passed down into every function that needs to parse a nested
+# expression; the very last definition (expr) hands itself down.
+
+let parenthesized expr state =
+  bind (symbol "(") (fn _ =>
+  bind expr (fn inner =>
+  bind (symbol ")") (fn _ =>
+  succeed inner))) state;
+
+let recordLiteral expr state =
+  bind (symbol "{") (fn _ =>
+  bind (sepBy (labelled expr) (symbol ",")) (fn fields =>
+  bind (symbol "}") (fn _ =>
+  succeed (Record fields)))) state;
+
+# ArrowFunction ::= "(" Parameters? ")" ":" Type "=>" Expr
+let arrowFunction expr state =
+  bind (symbol "(") (fn _ =>
+  bind (sepBy (labelled parseType) (symbol ",")) (fn params =>
+  bind (symbol ")") (fn _ =>
+  bind (symbol ":") (fn _ =>
+  bind parseType (fn returnType =>
+  bind (symbol "=>") (fn _ =>
+  bind expr (fn body =>
+  succeed (Fun params returnType body)))))))) state;
+
+let variable state =
+  bind identifier (fn name => succeed (Var name)) state;
+
+let primary expr state =
+  expecting "an expression"
+    (firstOf [
+      arrowFunction expr,
+      numberLiteral,
+      stringLiteral,
+      keywordValue "true" (BoolLit true),
+      keywordValue "false" (BoolLit false),
+      keywordValue "null" NullLit,
+      variable,
+      parenthesized expr,
+      recordLiteral expr
+    ] state)
+    state;
+
+# callArguments: "(" Arguments? ")"
+let callArguments expr state =
+  bind (symbol "(") (fn _ =>
+  bind (sepBy expr (symbol ",")) (fn args =>
+  bind (symbol ")") (fn _ =>
+  succeed args))) state;
+
+# suffixes: apply  (args)  and  .field  in source order (a left fold)
+let suffixes expr base state =
+  let c = peekAt state 0 in
+  if c == "(" then
+    (match callArguments expr state {
+      Err e => Err e;
+      Ok args => suffixes expr (Call base args.value) args.rest;
+    })
+  else if c == "." then
+    (match bind (symbol ".") (fn _ => identifier) state {
+      Err e => Err e;
+      Ok name => suffixes expr (Field base name.value) name.rest;
+    })
+  else
+    Ok ({ value = base, rest = state });
+
+let postfix expr state =
+  bind (primary expr) (fn base => suffixes expr base) state;
+
+let unary expr state =
+  if peekAt state 0 == "!" || peekAt state 0 == "-" then
+    bind (symbol (peekAt state 0)) (fn op =>
+    bind (unary expr) (fn operand =>
+    succeed (Unary op operand))) state
+  else
+    postfix expr state;
+
+# operatorFrom: try each operator spelling in order (LONGEST FIRST)
+let operatorFrom words state =
+  match words {
+    [] => parseError "expected an operator" state;
+    word :: rest =>
+      match symbol word state {
+        Ok r => Ok r;
+        Err _ => operatorFrom rest state;
+      };
+  };
+
+# chainLoop / chainLeft: operand (operator operand)*  folded to the LEFT
+let chainLoop operand words left state =
+  match operatorFrom words state {
+    Err _ => Ok ({ value = left, rest = state });
+    Ok op =>
+      match operand op.rest {
+        Err e => Err e;
+        Ok right => chainLoop operand words (Binary op.value left right.value) right.rest;
+      };
+  };
+
+let chainLeft operand words state =
+  match operand state {
+    Err e => Err e;
+    Ok first => chainLoop operand words first.value first.rest;
+  };
+
+let multiplication expr state = chainLeft (unary expr) ["*", "/"] state;
+let addition expr state = chainLeft (multiplication expr) ["+", "-"] state;
+let comparison expr state = chainLeft (addition expr) ["<=", ">=", "<", ">"] state;
+let equality expr state = chainLeft (comparison expr) ["===", "!=="] state;
+let logicalAnd expr state = chainLeft (equality expr) ["&&"] state;
+let logicalOr expr state = chainLeft (logicalAnd expr) ["||"] state;
+
+# Assignment ::= Identifier "=" Assignment | LogicalOr
+# We only commit to the assignment if BOTH the identifier and "=" are there.
+let assignment expr state =
+  match bind identifier (fn name => bind equalsSign (fn _ => succeed name)) state {
+    Err _ => logicalOr expr state;
+    Ok target =>
+      match assignment expr target.rest {
+        Err e => Err e;
+        Ok rhs => Ok ({ value = Assign target.value rhs.value, rest = rhs.rest });
+      };
+  };
+
+let expr state = assignment expr state;
+
+# =====================================================================
+# PART 6: statements and the whole program
+# =====================================================================
+
+# statementsUntil: parse statements until the next character is stopChar
+# ("}" inside a block, "" = end of input for the whole program)
+let statementsUntil stopChar stmt state =
+  if peekAt state 0 == stopChar then
+    Ok ({ value = [], rest = state })
+  else if peekAt state 0 == "" then
+    parseError "unterminated block, expected '}'" state
+  else
+    match stmt state {
+      Err e => Err e;
+      Ok first =>
+        match statementsUntil stopChar stmt first.rest {
+          Err e => Err e;
+          Ok others => Ok ({ value = first.value :: others.value, rest = others.rest });
+        };
+    };
+
+# Block ::= "{" Statement* "}"
+let block stmt state =
+  bind (symbol "{") (fn _ =>
+  bind (statementsUntil "}" stmt) (fn body =>
+  bind (symbol "}") (fn _ =>
+  succeed (Block body)))) state;
+
+# LetStmt ::= "let" Identifier TypeAnn? "=" Expr ";"
+let letStatement state =
+  bind (keyword "let") (fn _ =>
+  bind identifier (fn name =>
+  bind (option (bind (symbol ":") (fn _ => bind parseType (fn t => succeed (Some t)))) None) (fn annotation =>
+  bind equalsSign (fn _ =>
+  bind expr (fn init =>
+  bind (symbol ";") (fn _ =>
+  succeed (match annotation {
+    Some t => LetAnn name t init;
+    None => Let name init;
+  }))))))) state;
+
+# else is optional; an omitted else means  else {}
+let elseBlock stmt state =
+  match keyword "else" state {
+    Err _ => Ok ({ value = Block [], rest = state });
+    Ok r => block stmt r.rest;
+  };
+
+let ifStatement stmt state =
+  bind (keyword "if") (fn _ =>
+  bind (symbol "(") (fn _ =>
+  bind expr (fn condition =>
+  bind (symbol ")") (fn _ =>
+  bind (block stmt) (fn thenBlock =>
+  bind (elseBlock stmt) (fn otherwise =>
+  succeed (If condition thenBlock otherwise))))))) state;
+
+let whileStatement stmt state =
+  bind (keyword "while") (fn _ =>
+  bind (symbol "(") (fn _ =>
+  bind expr (fn condition =>
+  bind (symbol ")") (fn _ =>
+  bind (block stmt) (fn body =>
+  succeed (While condition body)))))) state;
+
+let expressionStatement state =
+  bind expr (fn e =>
+  bind (symbol ";") (fn _ =>
+  succeed (ExprStmt e))) state;
+
+# At statement position a leading "{" ALWAYS starts a block.
+# `statement` hands itself to block/if/while so they can parse nested statements.
+let statement state =
+  if peekAt state 0 == "{" then
+    block statement state
+  else
+    expecting "a statement"
+      (firstOf [
+        letStatement,
+        ifStatement statement,
+        whileStatement statement,
+        expressionStatement
+      ] state)
+      state;
+
+# parse :: String -> Result Program ParseError
+let parse source =
+  match statementsUntil "" statement (skipSpaces (startState source)) {
+    Err e => Err e;
+    Ok r =>
+      match endOfInput r.rest {
+        Err e => Err e;
+        Ok _ => Ok (Program r.value);
+      };
+  };

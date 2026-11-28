@@ -1,0 +1,329 @@
+# eval.kl
+# The evaluator. Variables map to LOCATIONS (the environment, rho);
+# locations map to VALUES (the store, sigma). Every rule below threads the store.
+include "checker.kl";
+
+# Runtime values
+#   a closure remembers: parameter names, the body, and the environment it was created in
+type Value
+  = NumValue Float
+  | BoolValue Bool
+  | StringValue String
+  | NullValue
+  | RecordValue (List {key: String, value: Value})
+  | ClosureValue (List String) Expr (List (List {key: String, value: Int}));
+
+type RuntimeError = DivisionByZero | InvalidRuntimeOperation String;
+
+# The result of running a whole program: the final environment and store
+type Execution = Execution (List (List {key: String, value: Int})) {next: Int, cells: List {key: Int, value: Value}};
+
+let invalid message = Err (InvalidRuntimeOperation message);
+
+# ---------------------------------------------------------------
+# The store:  { next = the next unused location, cells = [{ key = location, value = v }] }
+# ---------------------------------------------------------------
+let emptyStore = { next = 0, cells = [] };
+
+# allocate :: Value -> Store -> { loc, store }   (a brand-new location, never reused)
+let allocate value store =
+  { loc = store.next,
+    store = { next = store.next + 1, cells = { key = store.next, value = value } :: store.cells } };
+
+# readCell :: Int -> Store -> Option Value
+let readCell loc store = findBinding loc store.cells;
+
+# writeCell :: Int -> Value -> Store -> Store   (replace the value stored at loc)
+let writeCell loc value store =
+  { next = store.next,
+    cells = map (fn cell => if cell.key == loc then { key = loc, value = value } else cell) store.cells };
+
+# bindParameters: give every parameter a fresh location holding its argument
+let bindParameters names values env store =
+  match names, values {
+    n :: restNames, v :: restValues =>
+      let cell = allocate v store in
+      bindParameters restNames restValues (extend n cell.loc env) cell.store;
+    _, _ => { env = env, store = store };
+  };
+
+# ---------------------------------------------------------------
+# Operators: delta1 and delta2 from the spec's table
+# ---------------------------------------------------------------
+let applyUnary op value =
+  match value {
+    NumValue n => if op == "-" then Ok (NumValue (0.0 -. n)) else invalid "bad operand for unary operator";
+    BoolValue b => if op == "!" then Ok (BoolValue (not b)) else invalid "bad operand for unary operator";
+    _ => invalid "bad operand for unary operator";
+  };
+
+let applyBinary op left right =
+  match left, right {
+    NumValue a, NumValue b =>
+      if op == "/" && b == 0.0 then Err DivisionByZero
+      else if op == "+" then Ok (NumValue (a +. b))
+      else if op == "-" then Ok (NumValue (a -. b))
+      else if op == "*" then Ok (NumValue (a *. b))
+      else if op == "/" then Ok (NumValue (a /. b))
+      else if op == "<" then Ok (BoolValue (a < b))
+      else if op == "<=" then Ok (BoolValue (a <= b))
+      else if op == ">" then Ok (BoolValue (a > b))
+      else if op == ">=" then Ok (BoolValue (a >= b))
+      else if op == "===" then Ok (BoolValue (a == b))
+      else if op == "!==" then Ok (BoolValue (a != b))
+      else invalid "bad operator for numbers";
+    StringValue a, StringValue b =>
+      if op == "+" then Ok (StringValue (str_concat a b))
+      else if op == "===" then Ok (BoolValue (a == b))
+      else if op == "!==" then Ok (BoolValue (a != b))
+      else invalid "bad operator for strings";
+    BoolValue a, BoolValue b =>
+      if op == "===" then Ok (BoolValue (a == b))
+      else if op == "!==" then Ok (BoolValue (a != b))
+      else invalid "bad operator for booleans";
+    NullValue, NullValue =>
+      if op == "===" then Ok (BoolValue true)
+      else if op == "!==" then Ok (BoolValue false)
+      else invalid "bad operator for null";
+    _, _ => invalid "bad operands for a binary operator";
+  };
+
+# evalEach: evaluate a list of things left to right, threading the store  (E-ListEmpty / E-ListCons)
+# evalOne :: item -> Env -> Store -> Result { value, store } RuntimeError
+let evalEach evalOne items env store =
+  match items {
+    [] => Ok ({ values = [], store = store });                     # E-ListEmpty
+    item :: rest =>                                                # E-ListCons
+      match evalOne item env store {
+        Err e => Err e;
+        Ok first =>
+          match evalEach evalOne rest env first.store {
+            Err e => Err e;
+            Ok others => Ok ({ values = first.value :: others.values, store = others.store });
+          };
+      };
+  };
+
+# ---------------------------------------------------------------
+# evalExpr :: Expr -> Env -> Store -> Result { value, store } RuntimeError
+#                                              <e, rho, sigma> => <v, sigma'>
+# ---------------------------------------------------------------
+let evalExpr expr env store =
+  match expr {
+    NumberLit n => Ok ({ value = NumValue n, store = store });     # E-Number
+    StringLit q => Ok ({ value = StringValue q, store = store });  # E-String
+    BoolLit b => Ok ({ value = BoolValue b, store = store });      # E-Bool
+    NullLit => Ok ({ value = NullValue, store = store });          # E-Null
+
+    Var name =>                                                    # E-Var
+      match lookup name env {
+        None => invalid (joinStrings ["unbound variable '", name, "'"]);
+        Some loc =>
+          match readCell loc store {
+            None => invalid "location missing from the store";
+            Some v => Ok ({ value = v, store = store });
+          };
+      };
+
+    Assign name rhs =>                                             # E-Assign (target checked first)
+      match lookup name env {
+        None => invalid (joinStrings ["cannot assign to unbound variable '", name, "'"]);
+        Some loc =>
+          match evalExpr rhs env store {
+            Err e => Err e;
+            Ok r =>
+              match readCell loc r.store {
+                None => invalid "location missing from the store";
+                Some _ => Ok ({ value = r.value, store = writeCell loc r.value r.store });
+              };
+          };
+      };
+
+    Unary op operand =>                                            # E-Unary
+      match evalExpr operand env store {
+        Err e => Err e;
+        Ok r =>
+          match applyUnary op r.value {
+            Err e => Err e;
+            Ok v => Ok ({ value = v, store = r.store });
+          };
+      };
+
+    Binary op left right =>
+      match evalExpr left env store {
+        Err e => Err e;
+        Ok l =>
+          if op == "&&" then                                       # E-AndFalse / E-AndTrue
+            (match l.value {
+              BoolValue leftIsTrue =>
+                if leftIsTrue then
+                  (match evalExpr right env l.store {
+                    Err e => Err e;
+                    Ok r =>
+                      match r.value {
+                        BoolValue _ => Ok r;
+                        _ => invalid "&& needs boolean operands";
+                      };
+                  })
+                else
+                  Ok l;
+              _ => invalid "&& needs boolean operands";
+            })
+          else if op == "||" then                                  # E-OrTrue / E-OrFalse
+            (match l.value {
+              BoolValue leftIsTrue =>
+                if leftIsTrue then
+                  Ok l
+                else
+                  (match evalExpr right env l.store {
+                    Err e => Err e;
+                    Ok r =>
+                      match r.value {
+                        BoolValue _ => Ok r;
+                        _ => invalid "|| needs boolean operands";
+                      };
+                  });
+              _ => invalid "|| needs boolean operands";
+            })
+          else                                                     # E-Binary (+ E-DivZero)
+            match evalExpr right env l.store {
+              Err e => Err e;
+              Ok r =>
+                match applyBinary op l.value r.value {
+                  Err e => Err e;
+                  Ok v => Ok ({ value = v, store = r.store });
+                };
+            };
+      };
+
+    Fun params _ body =>                                           # E-Fun
+      Ok ({ value = ClosureValue (map (fn p => p.key) params) body env, store = store });
+
+    Call calleeExpr argExprs =>                                    # E-App
+      match evalExpr calleeExpr env store {
+        Err e => Err e;
+        Ok callee =>
+          match callee.value {
+            ClosureValue names body closureEnv =>
+              if length names != length argExprs then              # arity checked BEFORE the arguments
+                invalid "wrong number of arguments"
+              else
+                match evalEach evalExpr argExprs env callee.store {
+                  Err e => Err e;
+                  Ok args =>
+                    # fresh locations for the parameters, in a new scope over the CLOSURE's environment
+                    let bound = bindParameters names args.values (pushScope closureEnv) args.store in
+                    evalExpr body bound.env bound.store;
+                };
+            _ => invalid "cannot call a value that is not a function";
+          };
+      };
+
+    Record fields =>                                               # E-Record
+      match evalEach
+              (fn field env2 store2 =>
+                match evalExpr field.value env2 store2 {
+                  Err e => Err e;
+                  Ok r => Ok ({ value = { key = field.key, value = r.value }, store = r.store });
+                })
+              fields env store {
+        Err e => Err e;
+        Ok r => Ok ({ value = RecordValue r.values, store = r.store });
+      };
+
+    Field target fieldName =>                                      # E-Field
+      match evalExpr target env store {
+        Err e => Err e;
+        Ok r =>
+          match r.value {
+            RecordValue fields =>
+              match findBinding fieldName fields {
+                Some v => Ok ({ value = v, store = r.store });
+                None => invalid (joinStrings ["no field '", fieldName, "'"]);
+              };
+            _ => invalid "field access on something that is not a record";
+          };
+      };
+  };
+
+# ---------------------------------------------------------------
+# Statements:  <s, rho, sigma> =>S <rho', sigma'>
+# execStmt :: Stmt -> Env -> Store -> Result { env, store } RuntimeError
+# ---------------------------------------------------------------
+
+# execSequence: S-SeqEmpty and S-SeqCons (execOne is handed in, same trick as checkSequence)
+let execSequence execOne stmts env store =
+  match stmts {
+    [] => Ok ({ env = env, store = store });                       # S-SeqEmpty
+    stmt :: rest =>                                                # S-SeqCons
+      match execOne stmt env store {
+        Err e => Err e;
+        Ok r => execSequence execOne rest r.env r.store;
+      };
+  };
+
+let execStmt stmt env store =
+  match stmt {
+    Let name init =>                                               # S-Let
+      if isLocal name env then                                     # duplicate checked BEFORE the initializer
+        invalid (joinStrings ["'", name, "' is already declared in this scope"])
+      else
+        match evalExpr init env store {
+          Err e => Err e;
+          Ok r =>
+            let cell = allocate r.value r.store in
+            Ok ({ env = extend name cell.loc env, store = cell.store });
+        };
+
+    LetAnn name _ init => execStmt (Let name init) env store;      # S-LetAnn (annotations do nothing at runtime)
+
+    ExprStmt e =>                                                  # S-ExprStmt
+      match evalExpr e env store {
+        Err err => Err err;
+        Ok r => Ok ({ env = env, store = r.store });
+      };
+
+    Block stmts =>                                                 # S-Block: drop local bindings, KEEP the store
+      match execSequence execStmt stmts (pushScope env) store {
+        Err e => Err e;
+        Ok r => Ok ({ env = env, store = r.store });
+      };
+
+    If condition thenBlock elseBlock =>                            # S-IfTrue / S-IfFalse
+      match evalExpr condition env store {
+        Err e => Err e;
+        Ok c =>
+          match c.value {
+            BoolValue b =>
+              if b then execStmt thenBlock env c.store else execStmt elseBlock env c.store;
+            _ => invalid "if condition is not a boolean";
+          };
+      };
+
+    While condition body =>                                        # S-WhileFalse / S-WhileTrue
+      match evalExpr condition env store {
+        Err e => Err e;
+        Ok c =>
+          match c.value {
+            BoolValue b =>
+              if b then
+                (match execStmt body env c.store {
+                  Err e => Err e;
+                  Ok r => execStmt (While condition body) env r.store;
+                })
+              else
+                Ok ({ env = env, store = c.store });
+            _ => invalid "while condition is not a boolean";
+          };
+      };
+  };
+
+# execProgram :: Program -> Result Execution RuntimeError            (S-Program)
+let execProgram program =
+  match program {
+    Program stmts =>
+      match execSequence execStmt stmts [[]] emptyStore {
+        Err e => Err e;
+        Ok r => Ok (Execution r.env r.store);
+      };
+  };

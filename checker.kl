@@ -1,0 +1,392 @@
+# checker.kl
+# The static type checker. Every match arm has a comment with the rule it implements.
+include "parser.kl";
+
+type TypeError = TypeError String;
+
+let typeError message = Err (TypeError message);
+
+# Gamma (the type environment) is an env from common.kl: a list of scopes, innermost first.
+# Gamma0 (one empty global scope) is   [[]]
+
+# ---------------------------------------------------------------
+# Small tools about types
+# ---------------------------------------------------------------
+
+# showType :: Type -> String   (only used in error messages)
+let showType ty =
+  match ty {
+    NumberType => "number";
+    BooleanType => "boolean";
+    StringType => "string";
+    NullType => "null";
+    FunType params result =>
+      let showParams ps =
+        match ps {
+          [] => "";
+          p :: rest =>
+            if rest == [] then
+              showType p.value
+            else
+              str_concat (showType p.value) (str_concat ", " (showParams rest));
+        }
+      in
+      joinStrings ["(", showParams params, ") => ", showType result];
+    RecordType fields =>
+      let showFields fs =
+        match fs {
+          [] => "";
+          f :: rest => joinStrings [f.key, ": ", showType f.value, "; ", showFields rest];
+        }
+      in
+      joinStrings ["{ ", showFields fields, "}"];
+  };
+
+# typesEqual :: Type -> Type -> Bool
+# Function parameter NAMES are ignored; record field ORDER is ignored.
+let typesEqual a b =
+  match a, b {
+    NumberType, NumberType => true;
+    BooleanType, BooleanType => true;
+    StringType, StringType => true;
+    NullType, NullType => true;
+    FunType params1 result1, FunType params2 result2 =>
+      let sameParams ps1 ps2 =
+        match ps1, ps2 {
+          [], [] => true;
+          p1 :: rest1, p2 :: rest2 => typesEqual p1.value p2.value && sameParams rest1 rest2;
+          _, _ => false;
+        }
+      in
+      sameParams params1 params2 && typesEqual result1 result2;
+    RecordType fields1, RecordType fields2 =>
+      let sameFields fs =
+        match fs {
+          [] => true;
+          f :: rest =>
+            (match findBinding f.key fields2 {
+              Some t => typesEqual f.value t;
+              None => false;
+            }) && sameFields rest;
+        }
+      in
+      length fields1 == length fields2 && sameFields fields1;
+    _, _ => false;
+  };
+
+# firstDuplicate :: [{key, value}] -> Option String   (works for params, fields, ...)
+let firstDuplicate bindings =
+  match bindings {
+    [] => None;
+    b :: rest =>
+      match findBinding b.key rest {
+        Some _ => Some (b.key);
+        None => firstDuplicate rest;
+      };
+  };
+
+# checkWellFormed: no duplicate field names / parameter names anywhere inside a type
+let checkWellFormed ty =
+  let checkAll bindings =
+    match bindings {
+      [] => Ok unit;
+      b :: rest =>
+        match checkWellFormed b.value {
+          Err e => Err e;
+          Ok _ => checkAll rest;
+        };
+    }
+  in
+  match ty {
+    FunType params result =>
+      match firstDuplicate params {
+        Some name => typeError (joinStrings ["duplicate parameter name '", name, "' in a function type"]);
+        None =>
+          match checkAll params {
+            Err e => Err e;
+            Ok _ => checkWellFormed result;
+          };
+      };
+    RecordType fields =>
+      match firstDuplicate fields {
+        Some name => typeError (joinStrings ["duplicate field name '", name, "' in a record type"]);
+        None => checkAll fields;
+      };
+    _ => Ok unit;
+  };
+
+# checkEach: run checkOne on every item, left to right, stop at the first error
+let checkEach checkOne items env =
+  match items {
+    [] => Ok [];
+    item :: rest =>
+      match checkOne item env {
+        Err e => Err e;
+        Ok result =>
+          match checkEach checkOne rest env {
+            Err e => Err e;
+            Ok results => Ok (result :: results);
+          };
+      };
+  };
+
+# firstMismatch: Some message if an argument type differs from its parameter type
+let firstMismatch params argTypes position =
+  match params, argTypes {
+    p :: restParams, a :: restArgs =>
+      if typesEqual p.value a then
+        firstMismatch restParams restArgs (position + 1)
+      else
+        Some (joinStrings ["argument ", show position, " has type ", showType a,
+                           " but the parameter has type ", showType p.value]);
+    _, _ => None;
+  };
+
+# ---------------------------------------------------------------
+# Operators: T-Arith, T-Concat, T-Compare, T-Equal, T-Logic
+# ---------------------------------------------------------------
+let isPrimitive ty =
+  ty == NumberType || ty == BooleanType || ty == StringType || ty == NullType;
+
+let checkBinary op leftType rightType =
+  if op == "+" && leftType == StringType && rightType == StringType then
+    Ok StringType                                                  # T-Concat
+  else if (op == "+" || op == "-" || op == "*" || op == "/")
+          && leftType == NumberType && rightType == NumberType then
+    Ok NumberType                                                  # T-Arith
+  else if (op == "<" || op == "<=" || op == ">" || op == ">=")
+          && leftType == NumberType && rightType == NumberType then
+    Ok BooleanType                                                 # T-Compare
+  else if (op == "===" || op == "!==")
+          && isPrimitive leftType && typesEqual leftType rightType then
+    Ok BooleanType                                                 # T-Equal
+  else if (op == "&&" || op == "||")
+          && leftType == BooleanType && rightType == BooleanType then
+    Ok BooleanType                                                 # T-Logic
+  else
+    typeError (joinStrings ["operator '", op, "' cannot be used with ", showType leftType,
+                            " and ", showType rightType]);
+
+# ---------------------------------------------------------------
+# checkExpr :: Expr -> TypeEnv -> Result Type TypeError        (Gamma |- e : t)
+# ---------------------------------------------------------------
+let checkExpr expr env =
+  match expr {
+    NumberLit _ => Ok NumberType;                                  # T-Number
+    StringLit _ => Ok StringType;                                  # T-String
+    BoolLit _ => Ok BooleanType;                                   # T-Bool
+    NullLit => Ok NullType;                                        # T-Null
+
+    Var name =>                                                    # T-Var
+      match lookup name env {
+        Some ty => Ok ty;
+        None => typeError (joinStrings ["unbound variable '", name, "'"]);
+      };
+
+    Assign name rhs =>                                             # T-Assign
+      match lookup name env {
+        None => typeError (joinStrings ["cannot assign to unbound variable '", name, "'"]);
+        Some varType =>
+          match checkExpr rhs env {
+            Err e => Err e;
+            Ok rhsType =>
+              if typesEqual varType rhsType then
+                Ok varType
+              else
+                typeError (joinStrings ["cannot assign ", showType rhsType, " to '", name,
+                                        "' which has type ", showType varType]);
+          };
+      };
+
+    Unary op operand =>                                            # T-Neg, T-Not
+      match checkExpr operand env {
+        Err e => Err e;
+        Ok t =>
+          if op == "-" && t == NumberType then
+            Ok NumberType
+          else if op == "!" && t == BooleanType then
+            Ok BooleanType
+          else
+            typeError (joinStrings ["operator '", op, "' cannot be used with ", showType t]);
+      };
+
+    Binary op left right =>                                        # both sides are always checked
+      match checkExpr left env {
+        Err e => Err e;
+        Ok leftType =>
+          match checkExpr right env {
+            Err e => Err e;
+            Ok rightType => checkBinary op leftType rightType;
+          };
+      };
+
+    Fun params returnType body =>                                  # T-Fun
+      match checkWellFormed (FunType params returnType) {
+        Err e => Err e;
+        Ok _ =>
+          match checkExpr body (extendAll params (pushScope env)) {
+            Err e => Err e;
+            Ok bodyType =>
+              if typesEqual bodyType returnType then
+                Ok (FunType params returnType)
+              else
+                typeError (joinStrings ["function body has type ", showType bodyType,
+                                        " but the declared return type is ", showType returnType]);
+          };
+      };
+
+    Call callee args =>                                            # T-App
+      match checkExpr callee env {
+        Err e => Err e;
+        Ok calleeType =>
+          match calleeType {
+            FunType params returnType =>
+              if length params != length args then
+                typeError (joinStrings ["wrong number of arguments: expected ", show (length params),
+                                        " but got ", show (length args)])
+              else
+                match checkEach checkExpr args env {
+                  Err e => Err e;
+                  Ok argTypes =>
+                    match firstMismatch params argTypes 1 {
+                      Some message => typeError message;
+                      None => Ok returnType;
+                    };
+                };
+            _ => typeError (joinStrings ["cannot call a value of type ", showType calleeType]);
+          };
+      };
+
+    Record fields =>                                               # T-Record
+      match firstDuplicate fields {
+        Some name => typeError (joinStrings ["duplicate field '", name, "' in a record"]);
+        None =>
+          match checkEach
+                  (fn field env2 =>
+                    match checkExpr field.value env2 {
+                      Err e => Err e;
+                      Ok t => Ok ({ key = field.key, value = t });
+                    })
+                  fields env {
+            Err e => Err e;
+            Ok fieldTypes => Ok (RecordType fieldTypes);
+          };
+      };
+
+    Field target fieldName =>                                      # T-Field
+      match checkExpr target env {
+        Err e => Err e;
+        Ok targetType =>
+          match targetType {
+            RecordType fields =>
+              match findBinding fieldName fields {
+                Some t => Ok t;
+                None => typeError (joinStrings ["the record has no field '", fieldName, "'"]);
+              };
+            _ => typeError (joinStrings ["cannot read field '", fieldName, "' of type ", showType targetType]);
+          };
+      };
+  };
+
+# ---------------------------------------------------------------
+# Statements:   Gamma |- s => Gamma'
+# ---------------------------------------------------------------
+
+# checkSequence: T-SeqEmpty and T-SeqCons.
+# The single-statement checker is passed in as `checkOne` so that checkStmt can use
+# this function for blocks while checkSequence uses checkStmt (no two functions
+# need to call each other).
+let checkSequence checkOne stmts env =
+  match stmts {
+    [] => Ok env;                                                  # T-SeqEmpty
+    stmt :: rest =>                                                # T-SeqCons
+      match checkOne stmt env {
+        Err e => Err e;
+        Ok env1 => checkSequence checkOne rest env1;
+      };
+  };
+
+# checkStmt :: Stmt -> TypeEnv -> Result TypeEnv TypeError
+let checkStmt stmt env =
+  match stmt {
+    Let name init =>                                               # T-Let
+      match checkExpr init env {
+        Err e => Err e;
+        Ok initType =>
+          if isLocal name env then
+            typeError (joinStrings ["'", name, "' is already declared in this scope"])
+          else
+            Ok (extend name initType env);
+      };
+
+    LetAnn name annotation init =>                                 # T-LetAnn
+      match checkWellFormed annotation {
+        Err e => Err e;
+        Ok _ =>
+          match checkExpr init env {
+            Err e => Err e;
+            Ok initType =>
+              if not (typesEqual initType annotation) then
+                typeError (joinStrings ["'", name, "' is declared as ", showType annotation,
+                                        " but its initializer has type ", showType initType])
+              else if isLocal name env then
+                typeError (joinStrings ["'", name, "' is already declared in this scope"])
+              else
+                Ok (extend name annotation env);
+          };
+      };
+
+    ExprStmt e =>                                                  # T-ExprStmt
+      match checkExpr e env {
+        Err err => Err err;
+        Ok _ => Ok env;
+      };
+
+    Block stmts =>                                                 # T-Block (always restores env)
+      match checkSequence checkStmt stmts (pushScope env) {
+        Err e => Err e;
+        Ok _ => Ok env;
+      };
+
+    If condition thenBlock elseBlock =>                            # T-If
+      match checkExpr condition env {
+        Err e => Err e;
+        Ok conditionType =>
+          if conditionType != BooleanType then
+            typeError (joinStrings ["an if condition must be boolean, not ", showType conditionType])
+          else
+            match checkStmt thenBlock env {
+              Err e => Err e;
+              Ok _ =>
+                match checkStmt elseBlock env {
+                  Err e => Err e;
+                  Ok _ => Ok env;
+                };
+            };
+      };
+
+    While condition body =>                                        # T-While
+      match checkExpr condition env {
+        Err e => Err e;
+        Ok conditionType =>
+          if conditionType != BooleanType then
+            typeError (joinStrings ["a while condition must be boolean, not ", showType conditionType])
+          else
+            match checkStmt body env {
+              Err e => Err e;
+              Ok _ => Ok env;
+            };
+      };
+  };
+
+let checkStmts stmts env = checkSequence checkStmt stmts env;
+
+# checkProgram :: Program -> Result Unit TypeError        (T-Program)
+let checkProgram program =
+  match program {
+    Program stmts =>
+      match checkStmts stmts [[]] {
+        Err e => Err e;
+        Ok _ => Ok unit;
+      };
+  };

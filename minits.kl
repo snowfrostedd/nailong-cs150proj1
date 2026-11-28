@@ -1,0 +1,35 @@
+# minits.kl
+# The public interface: parse -> type-check -> execute.
+include "eval.kl";
+
+# Error says WHICH stage failed
+type Error
+  = ParseFailure ParseError
+  | TypeFailure TypeError
+  | RuntimeFailure RuntimeError;
+
+# run :: String -> Result Execution Error
+let run source =
+  match parse source {
+    Err e => Err (ParseFailure e);
+    Ok program =>
+      match checkProgram program {
+        Err e => Err (TypeFailure e);
+        Ok _ =>
+          match execProgram program {
+            Err e => Err (RuntimeFailure e);
+            Ok execution => Ok execution;
+          };
+      };
+  };
+
+# getGlobal :: Execution -> String -> Option Value
+# Find the top-level name, then read its CURRENT value from the store.
+let getGlobal execution name =
+  match execution {
+    Execution env store =>
+      match lookup name env {
+        None => None;
+        Some loc => readCell loc store;
+      };
+  };
