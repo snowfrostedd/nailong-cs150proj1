@@ -4,7 +4,7 @@
 #   common.kl <- syntax.kl <- parser.kl <- checker.kl <- eval.kl <- minits.kl <- tests.kl
 
 # In func-dynamic, Option and Result are ordinary tagged unions that we define ourselves.
-type Option t = Some t | None;
+# type Option t = Some t | None;
 type Result a e = Ok a | Err e;
 
 # assert :: String -> Bool -> Bool

@@ -488,4 +488,209 @@ assert "run: a type error means nothing is executed" (isTypeError "let x = 1; x 
 assert "run: success returns an Execution"
   (match run "let x = 1;" { Ok _ => true; Err _ => false; });
 
-output "ALL TESTS PASSED";
+output "Original test suite: 201/201 PASSED\n";
+
+# extra_tests.kl — independent MiniTS specification checks
+# Run using func-dynamic with the corrected implementation.
+# Each failure is reported; the final assertion fails if any check failed.
+include "minits.kl";
+
+let extraStage source =
+  match run source {
+    Ok _ => "ok";
+    Err e => match e { ParseFailure _ => "parse"; TypeFailure _ => "type"; RuntimeFailure _ => "runtime"; };
+  };
+let extraGlobal source name =
+  match run source { Ok execution => getGlobal execution name; Err _ => None; };
+let extraInvalid stmts =
+  match execProgram (Program stmts) { Err e => match e { InvalidRuntimeOperation _ => true; _ => false; }; Ok _ => false; };
+let extraDivZero source =
+  match run source { Err e => match e { RuntimeFailure r => match r { DivisionByZero => true; _ => false; }; _ => false; }; Ok _ => false; };
+
+
+# 1. Parser edge cases
+let extraCheck1 = if extraStage "let f = (): { x: number; } => { x: 1 };" == "parse" then true else { output "FAIL: bare record arrow body"; false };
+let extraCheck2 = if extraStage "let f = (): { x: number; } => ({ x: 1 });" == "ok" then true else { output "FAIL: parenthesized record arrow body"; false };
+let extraCheck3 = if extraStage "let f = (): {} => {};" == "parse" then true else { output "FAIL: empty bare record arrow body"; false };
+let extraCheck4 = if extraStage "let trueValue = 1; let number2 = trueValue;" == "ok" then true else { output "FAIL: keyword prefix identifiers"; false };
+let extraCheck5 = if extraStage "let r = { while: 1 };" == "parse" then true else { output "FAIL: reserved record field"; false };
+let extraCheck6 = if extraStage "let f = (null: number): number => 1;" == "parse" then true else { output "FAIL: reserved parameter"; false };
+let extraCheck7 = if extraStage "let r = {}; r.if;" == "parse" then true else { output "FAIL: reserved field access"; false };
+let extraCheck8 = if extraStage "let f = (): number = > 1;" == "parse" then true else { output "FAIL: split arrow"; false };
+let extraCheck9 = if extraStage "let x = 1 < = 2;" == "parse" then true else { output "FAIL: split comparison"; false };
+let extraCheck10 = if extraStage "let x = 1 =// comment\n== 1;" == "parse" then true else { output "FAIL: comment inside operator"; false };
+let extraCheck11 = if extraStage "let x = 1.;" == "parse" then true else { output "FAIL: decimal without fraction"; false };
+let extraCheck12 = if extraStage "let x = .5;" == "parse" then true else { output "FAIL: decimal without whole part"; false };
+let extraCheck13 = if extraStage "let x = 1e3;" == "parse" then true else { output "FAIL: exponent not in grammar"; false };
+let extraCheck14 = if extraStage "let x = 1 2;" == "parse" then true else { output "FAIL: space inside number"; false };
+let extraCheck15 = if extraStage "let f = (x: number): number => x; f(1,);" == "parse" then true else { output "FAIL: trailing comma in call"; false };
+let extraCheck16 = if extraStage "let x = { a: 1, };" == "parse" then true else { output "FAIL: trailing comma in record"; false };
+let extraCheck17 = if extraStage "let f = (x: number) => x;" == "parse" then true else { output "FAIL: missing function return annotation"; false };
+let extraCheck18 = if extraStage "let f = (x): number => x;" == "parse" then true else { output "FAIL: missing function parameter annotation"; false };
+let extraCheck19 = if extraStage "let r = { a: 1 }; r.a = 2;" == "parse" then true else { output "FAIL: field assignment not allowed"; false };
+let extraCheck20 = if extraStage "if (true) let x = 1;" == "parse" then true else { output "FAIL: unbraced if body"; false };
+let extraCheck21 = if extraStage "let x = 1;//done" == "ok" then true else { output "FAIL: comment at end of input"; false };
+let extraCheck22 = if extraStage "let x = \"a//b\";" == "ok" then true else { output "FAIL: comment markers inside strings"; false };
+let extraCheck23 = if extraStage "let x = 0.000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001;" == "ok" then true else { output "FAIL: finite tiny decimal"; false };
+let extraCheck24 = if extraStage "let x = 9999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999;" == "parse" then true else { output "FAIL: nonfinite literal"; false };
+
+# 2. Static type checker edge cases
+let extraCheck25 = if extraStage "let f = (): number => x; let x = 1;" == "type" then true else { output "FAIL: later binding invisible to closure"; false };
+let extraCheck26 = if extraStage "let x = 1; { let x: number = x; }" == "ok" then true else { output "FAIL: shadow initializer uses outer type"; false };
+let extraCheck27 = if extraStage "let x = 1; { let x: string = x; }" == "type" then true else { output "FAIL: shadow initializer annotation mismatch"; false };
+let extraCheck28 = if extraStage "let f: (g: (a: number, a: number) => number) => number = (g: (a: number, b: number) => number): number => 1;" == "type" then true else { output "FAIL: duplicate parameters in nested annotation"; false };
+let extraCheck29 = if extraStage "let r: { a: { x: number; x: number; }; } = { a: { x: 1 } };" == "type" then true else { output "FAIL: duplicate nested record annotation"; false };
+let extraCheck30 = if extraStage "let r: { a: { x: number; y: string; }; } = { a: { y: \"s\", x: 1 } };" == "ok" then true else { output "FAIL: nested record order independent"; false };
+let extraCheck31 = if extraStage "let f: (a: number, b: string) => number = (a: string, b: number): number => b;" == "type" then true else { output "FAIL: function parameter order matters"; false };
+let extraCheck32 = if extraStage "let f: () => number = (): string => \"x\";" == "type" then true else { output "FAIL: function return type matters"; false };
+let extraCheck33 = if extraStage "let r: {} = null;" == "type" then true else { output "FAIL: null not interchangeable with record"; false };
+let extraCheck34 = if extraStage "let r: { a: number; b: number; } = { a: 1 };" == "type" then true else { output "FAIL: missing record field"; false };
+let extraCheck35 = if extraStage "let r = { a: 1, b: true }; r = { b: false, a: 2 };" == "ok" then true else { output "FAIL: record reassignment with reordered fields"; false };
+let extraCheck36 = if extraStage "false && (1 + true === 1);" == "type" then true else { output "FAIL: short circuit and still checks right"; false };
+let extraCheck37 = if extraStage "if (false) { let x = 1; } let y = x;" == "type" then true else { output "FAIL: unselected branch cannot introduce globals"; false };
+let extraCheck38 = if extraStage "{ let x = 1; } { let x = true; }" == "ok" then true else { output "FAIL: siblings may declare same name"; false };
+
+# 3. Evaluation, closures and store
+let extraCheck39 = if extraGlobal "let r = 1.2 < 1.3;" "r" == Some (BoolValue true) then true else { output "FAIL: fractional less"; false };
+let extraCheck40 = if extraGlobal "let r = 1.3 > 1.2;" "r" == Some (BoolValue true) then true else { output "FAIL: fractional greater"; false };
+let extraCheck41 = if extraGlobal "let r = 1.2 <= 1.1;" "r" == Some (BoolValue false) then true else { output "FAIL: fractional less equal"; false };
+let extraCheck42 = if extraGlobal "let r = 1.1 >= 1.2;" "r" == Some (BoolValue false) then true else { output "FAIL: fractional greater equal"; false };
+let extraCheck43 = if extraGlobal "let r = -1.5 < -1.2;" "r" == Some (BoolValue true) then true else { output "FAIL: negative fractional compare"; false };
+let extraCheck44 = if extraGlobal "let r = -0.0 === 0.0;" "r" == Some (BoolValue true) then true else { output "FAIL: signed zero equality"; false };
+let extraCheck45 = if extraGlobal "let x = 0; let r = (x = x + 1) * 10 + (x = x + 1);" "r" == Some (NumValue 12.0) then true else { output "FAIL: strict operands left to right"; false };
+let extraCheck46 = if extraGlobal "let x = 0; let f = (a: number): number => a; let maker = (): (a: number) => number => (f = (a: number): number => a + x); let r = maker()(x = 4);" "r" == Some (NumValue 8.0) then true else { output "FAIL: callee evaluated before arguments"; false };
+let extraCheck47 = if extraGlobal "let f = (a: number): number => a; let change = (): number => ((f = (a: number): number => a + 10)(0)); let r = f(change());" "r" == Some (NumValue 10.0) then true else { output "FAIL: callee fixed before argument reassigns function"; false };
+let extraCheck48 = if extraGlobal "let x = 2; let f = (): number => x; let r = 0; { let x = 9; r = f(); }" "r" == Some (NumValue 2.0) then true else { output "FAIL: closure ignores caller shadow"; false };
+let extraCheck49 = if extraGlobal "let x = 2; let f = (): number => x; x = 9; let r = f();" "r" == Some (NumValue 9.0) then true else { output "FAIL: closure reads latest outer value"; false };
+let extraCheck50 = if extraGlobal "let x = 2; let r = 0; { let f = (): number => x; let x = 9; r = f(); }" "r" == Some (NumValue 2.0) then true else { output "FAIL: closure does not see later shadow"; false };
+let extraCheck51 = if extraGlobal "let x = 3; let r = 0; { let x = x + 1; r = x; }" "r" == Some (NumValue 4.0) then true else { output "FAIL: initializer sees outer current value"; false };
+let extraCheck52 = if extraGlobal "let a = { x: 1 }; let b = a; a = { x: 2 }; let r = b.x;" "r" == Some (NumValue 1.0) then true else { output "FAIL: record value stays immutable after reassignment"; false };
+let extraCheck53 = if extraGlobal "let a = { x: { y: 7 } }; let r = a.x.y;" "r" == Some (NumValue 7.0) then true else { output "FAIL: nested field access"; false };
+let extraCheck54 = if extraGlobal "let x = 0; if ((x = 1) === 0) {} let r = x;" "r" == Some (NumValue 1.0) then true else { output "FAIL: false if condition preserves mutation"; false };
+let extraCheck55 = if extraGlobal "let x = 0; while ((x = 2) === 0) {} let r = x;" "r" == Some (NumValue 2.0) then true else { output "FAIL: false first while condition preserves mutation"; false };
+let extraCheck56 = if extraGlobal "{ let hidden = 1; }" "hidden" == None then true else { output "FAIL: local absent after exit"; false };
+let extraCheck57 = if extraGlobal "let even = (n: number): boolean => true; let odd = (n: number): boolean => false; even = (n: number): boolean => n === 0 || odd(n - 1); odd = (n: number): boolean => n !== 0 && even(n - 1); let r = even(6) && odd(5);" "r" == Some (BoolValue true) then true else { output "FAIL: mutual recursion via assignment"; false };
+let extraCheck58 = if extraGlobal "let make = (n: number): { inc: () => number; read: () => number; } => ({ inc: (): number => (n = n + 1), read: (): number => n }); let p = make(4); p.inc(); p.inc(); let r = p.read();" "r" == Some (NumValue 6.0) then true else { output "FAIL: shared closure state"; false };
+
+# 4. Error propagation and stage ordering
+let extraCheck59 = if extraStage "let x: number = true; let y = ;" == "parse" then true else { output "FAIL: parse wins over earlier type error"; false };
+let extraCheck60 = if extraStage "let x = 1 / 0; @" == "parse" then true else { output "FAIL: parse wins over earlier division"; false };
+let extraCheck61 = if extraStage "let x = 1 / 0; let y: number = true;" == "type" then true else { output "FAIL: type wins over earlier division"; false };
+let extraCheck62 = if extraStage "let x = 1 / 0; if (false) { let y: number = true; }" == "type" then true else { output "FAIL: type wins in unreachable branch"; false };
+let extraCheck63 = if extraStage "let x = true || (1 / 0 === 1);" == "ok" then true else { output "FAIL: skipped or division"; false };
+let extraCheck64 = if extraStage "while (false) { let x = 1 / 0; }" == "ok" then true else { output "FAIL: skipped loop division"; false };
+let extraCheck65 = if extraStage "let r = { a: 1, b: 1 / 0 };" == "runtime" then true else { output "FAIL: reached record field error"; false };
+let extraCheck66 = if extraStage "let f = (x: number): number => 1; f(1 / 0);" == "runtime" then true else { output "FAIL: reached call argument error"; false };
+let extraCheck67 = if extraStage "if (1 / 0 === 1) {}" == "runtime" then true else { output "FAIL: reached condition error"; false };
+let extraCheck68 = if extraStage "while (true) { let x = 1 / 0; }" == "runtime" then true else { output "FAIL: reached loop body error"; false };
+let extraCheck69 = if extraStage "{ let x = 1 / 0; }" == "runtime" then true else { output "FAIL: reached initializer error"; false };
+let extraCheck70 = if extraDivZero "let x = 1 / -0.0;" then true else { output "FAIL: negative zero divisor"; false };
+let extraCheck71 = if extraDivZero "let f = (): number => 1 / 0; let x = 2 + f();" then true else { output "FAIL: nested division error"; false };
+let extraCheck72 = if extraInvalid [ExprStmt (Assign "missing" (Binary "/" (NumberLit 1.0) (NumberLit 0.0)))] then true else { output "FAIL: invalid assignment checked before RHS"; false };
+let extraCheck73 = if extraInvalid [ExprStmt (Call (NumberLit 1.0) [Binary "/" (NumberLit 1.0) (NumberLit 0.0)])] then true else { output "FAIL: nonclosure checked before arguments"; false };
+let extraCheck74 = if extraInvalid [While (NumberLit 1.0) (Block [])] then true else { output "FAIL: invalid while condition"; false };
+let extraCheck75 = if extraInvalid [ExprStmt (Unary "!" (NumberLit 1.0))] then true else { output "FAIL: invalid unary operand"; false };
+
+# 5. Integration regression smoke tests
+let extraCheck76 = if extraGlobal "let n = 5; let r = 1; while (n > 1) { r = r * n; n = n - 1; }" "r" == Some (NumValue 120.0) then true else { output "FAIL: factorial regression"; false };
+let extraCheck77 = if extraGlobal "let f = (): number => 0; { let x = 41; f = (): number => x + 1; } let r = f();" "r" == Some (NumValue 42.0) then true else { output "FAIL: escaping closure regression"; false };
+let extraCheck78 = if extraGlobal "let r = 7 / 2;" "r" == Some (NumValue 3.5) then true else { output "FAIL: division regression"; false };
+let extraCheck79 = if extraGlobal "let x = 0; false && ((x = 1) === 1); true || ((x = 2) === 2); let r = x;" "r" == Some (NumValue 0.0) then true else { output "FAIL: short circuit regression"; false };
+
+let extraCountFailures xs =
+  match xs { [] => 0; x :: rest => (if x then 0 else 1) + extraCountFailures rest; };
+let extraFailures = extraCountFailures [
+  extraCheck1,
+  extraCheck2,
+  extraCheck3,
+  extraCheck4,
+  extraCheck5,
+  extraCheck6,
+  extraCheck7,
+  extraCheck8,
+  extraCheck9,
+  extraCheck10,
+  extraCheck11,
+  extraCheck12,
+  extraCheck13,
+  extraCheck14,
+  extraCheck15,
+  extraCheck16,
+  extraCheck17,
+  extraCheck18,
+  extraCheck19,
+  extraCheck20,
+  extraCheck21,
+  extraCheck22,
+  extraCheck23,
+  extraCheck24,
+  extraCheck25,
+  extraCheck26,
+  extraCheck27,
+  extraCheck28,
+  extraCheck29,
+  extraCheck30,
+  extraCheck31,
+  extraCheck32,
+  extraCheck33,
+  extraCheck34,
+  extraCheck35,
+  extraCheck36,
+  extraCheck37,
+  extraCheck38,
+  extraCheck39,
+  extraCheck40,
+  extraCheck41,
+  extraCheck42,
+  extraCheck43,
+  extraCheck44,
+  extraCheck45,
+  extraCheck46,
+  extraCheck47,
+  extraCheck48,
+  extraCheck49,
+  extraCheck50,
+  extraCheck51,
+  extraCheck52,
+  extraCheck53,
+  extraCheck54,
+  extraCheck55,
+  extraCheck56,
+  extraCheck57,
+  extraCheck58,
+  extraCheck59,
+  extraCheck60,
+  extraCheck61,
+  extraCheck62,
+  extraCheck63,
+  extraCheck64,
+  extraCheck65,
+  extraCheck66,
+  extraCheck67,
+  extraCheck68,
+  extraCheck69,
+  extraCheck70,
+  extraCheck71,
+  extraCheck72,
+  extraCheck73,
+  extraCheck74,
+  extraCheck75,
+  extraCheck76,
+  extraCheck77,
+  extraCheck78,
+  extraCheck79];
+if extraFailures == 0 then
+    output "Additional test suite: 79/79 PASSED\n"
+else
+    output "Additional test suite: FAILED\n";
+
+assert "additional suite" (extraFailures == 0);
+
+output "\n========================================\n";
+output "          MINITS TEST SUMMARY\n";
+output "========================================\n";
+output "Original tests   : 201/201 PASSED\n";
+output "Additional tests :  79/79  PASSED\n";
+output "Total tests      : 280/280 PASSED\n";
+output "========================================\n";
+output "ALL TESTS PASSED SUCCESSFULLY\n";

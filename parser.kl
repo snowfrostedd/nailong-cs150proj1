@@ -368,6 +368,13 @@ let recordLiteral expr state =
   succeed (Record fields)))) state;
 
 # ArrowFunction ::= "(" Parameters? ")" ":" Type "=>" Expr
+let arrowBody expr state =
+    let current = skipSpaces state in
+    if peekAt current 0 == "{" then
+        parseError "Record arrow body must be parenthesized" current
+    else
+        expr current;
+        
 let arrowFunction expr state =
   bind (symbol "(") (fn _ =>
   bind (sepBy (labelled parseType) (symbol ",")) (fn params =>
@@ -375,7 +382,7 @@ let arrowFunction expr state =
   bind (symbol ":") (fn _ =>
   bind parseType (fn returnType =>
   bind (symbol "=>") (fn _ =>
-  bind expr (fn body =>
+  bind (arrowBody expr) (fn body =>
   succeed (Fun params returnType body)))))))) state;
 
 let variable state =
