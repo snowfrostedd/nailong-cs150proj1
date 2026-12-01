@@ -203,7 +203,12 @@ let sepBy item separator state =
 let identStart = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_";
 let identRest = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_0123456789";
 let digitChars = "0123456789";
-let reservedWords = ["let", "if", "else", "while", "true", "false", "null", "number", "boolean", "string"];
+
+# ===== HOPE practice modification: SUPPORTING CHANGE =====
+let reservedWords = ["let", "if", "else", "while", "true", "false", "null", "number", "boolean", "string"]; # IF extending, comment out this line
+# IF extending, remove "# HOPE practice modification> " from each line below.
+# HOPE practice modification> let reservedWords = ["let", "if", "else", "while", "do", "for", "break", "continue", "true", "false", "null", "number", "boolean", "string"];
+# ===== END HOPE practice modification =====
 
 let isIdentChar c = indexOfChar c identRest >= 0;
 let isDigit c = indexOfChar c digitChars >= 0;
@@ -472,11 +477,37 @@ let equality expr state = chainLeft (comparison expr) ["===", "!=="] state;
 let logicalAnd expr state = chainLeft (equality expr) ["&&"] state;
 let logicalOr expr state = chainLeft (logicalAnd expr) ["||"] state;
 
+# ===== HOPE practice modification | TERNARY =====
 # Assignment ::= Identifier "=" Assignment | LogicalOr
+# IF extending, remove "# HOPE practice modification> " from each line below.
+# HOPE practice modification> # Conditional ::= LogicalOr ("?" Expr ":" Expr)?
+# HOPE practice modification> let conditional expr state =
+# HOPE practice modification>   match logicalOr expr state {
+# HOPE practice modification>     Err e => Err e;
+# HOPE practice modification>     Ok c =>
+# HOPE practice modification>       if peekAt c.rest 0 == "?" then
+# HOPE practice modification>         bind (symbol "?") (fn _ =>
+# HOPE practice modification>         bind expr (fn yes =>
+# HOPE practice modification>         bind (symbol ":") (fn _ =>
+# HOPE practice modification>         bind expr (fn no =>
+# HOPE practice modification>         succeed (Conditional c.value yes no))))) c.rest
+# HOPE practice modification>       else
+# HOPE practice modification>         Ok c;
+# HOPE practice modification>   };
+# HOPE practice modification> 
+# HOPE practice modification> # Assignment ::= Identifier "=" Assignment | Conditional
+# ===== END HOPE practice modification =====
+
 # We only commit to the assignment if BOTH the identifier and "=" are there.
 let assignment expr state =
   match bind identifier (fn name => bind equalsSign (fn _ => succeed name)) state {
-    Err _ => logicalOr expr state;
+
+# ===== HOPE practice modification | TERNARY =====
+    Err _ => logicalOr expr state; # IF extending, comment out this line
+# IF extending, remove "# HOPE practice modification> " from each line below.
+# HOPE practice modification>     Err _ => conditional expr state;
+# ===== END HOPE practice modification =====
+
     Ok target =>
       match assignment expr target.rest {
         Err e => Err e;
@@ -531,7 +562,17 @@ let letStatement state =
 let elseBlock stmt state =
   match keyword "else" state {
     Err _ => Ok ({ value = Block [], rest = state });
-    Ok r => block stmt r.rest;
+
+# ===== HOPE practice modification | ELSE IF =====
+    Ok r => block stmt r.rest; # IF extending, comment out this line
+# IF extending, remove "# HOPE practice modification> " from each line below.
+# HOPE practice modification>     Ok r =>
+# HOPE practice modification>       match keyword "if" r.rest {
+# HOPE practice modification>         Ok _ => stmt r.rest;
+# HOPE practice modification>         Err _ => block stmt r.rest;
+# HOPE practice modification>       };
+# ===== END HOPE =====
+
   };
 
 let ifStatement stmt state =
@@ -551,10 +592,46 @@ let whileStatement stmt state =
   bind (block stmt) (fn body =>
   succeed (While condition body)))))) state;
 
+# ===== HOPE practice modification | DO-WHILE =====
+# IF extending, remove "# HOPE practice modification> " from each line below.
+# HOPE practice modification> let doWhileStatement stmt state =
+# HOPE practice modification>   bind (keyword "do") (fn _ =>
+# HOPE practice modification>   bind (block stmt) (fn body =>
+# HOPE practice modification>   bind (keyword "while") (fn _ =>
+# HOPE practice modification>   bind (symbol "(") (fn _ =>
+# HOPE practice modification>   bind expr (fn condition =>
+# HOPE practice modification>   bind (symbol ")") (fn _ =>
+# HOPE practice modification>   bind (symbol ";") (fn _ =>
+# HOPE practice modification>   succeed (DoWhile body condition)))))))) state;
+# HOPE practice modification> 
+# ===== END HOPE practice modification =====
+
 let expressionStatement state =
   bind expr (fn e =>
   bind (symbol ";") (fn _ =>
   succeed (ExprStmt e))) state;
+
+
+# ===== HOPE practice modification | FOR + BREAK / CONTINUE =====
+# IF extending, remove "# HOPE practice modification> " from each line below.
+# HOPE practice modification> 
+# HOPE practice modification> # Initializer is a let or expression statement (including its semicolon).
+# HOPE practice modification> let forStatement stmt state =
+# HOPE practice modification>   bind (keyword "for") (fn _ =>
+# HOPE practice modification>   bind (symbol "(") (fn _ =>
+# HOPE practice modification>   bind (firstOf [letStatement, expressionStatement]) (fn init =>
+# HOPE practice modification>   bind expr (fn condition =>
+# HOPE practice modification>   bind (symbol ";") (fn _ =>
+# HOPE practice modification>   bind expr (fn update =>
+# HOPE practice modification>   bind (symbol ")") (fn _ =>
+# HOPE practice modification>   bind (block stmt) (fn body =>
+# HOPE practice modification>   succeed (For init condition update body))))))))) state;
+# HOPE practice modification> 
+# HOPE practice modification> let loopControl word ast state =
+# HOPE practice modification>   bind (keyword word) (fn _ =>
+# HOPE practice modification>   bind (symbol ";") (fn _ =>
+# HOPE practice modification>   succeed ast)) state;
+# ===== END HOPE practice modification =====
 
 # At statement position a leading "{" ALWAYS starts a block.
 # `statement` hands itself to block/if/while so they can parse nested statements.
@@ -567,6 +644,14 @@ let statement state =
         letStatement,
         ifStatement statement,
         whileStatement statement,
+# ===== HOPE practice modification | DO-WHILE + FOR + BREAK / CONTINUE =====
+# IF extending, remove "# HOPE practice modification> " from each line below.
+# HOPE practice modification>         doWhileStatement statement,
+# HOPE practice modification>         forStatement statement,
+# HOPE practice modification>         loopControl "break" Break,
+# HOPE practice modification>         loopControl "continue" Continue,
+# ===== END HOPE practice modification =====
+
         expressionStatement
       ] state)
       state;

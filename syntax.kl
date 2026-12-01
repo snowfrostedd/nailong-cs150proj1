@@ -23,6 +23,11 @@ type Expr
   | Assign String Expr
   | Unary String Expr
   | Binary String Expr Expr
+
+# ===== # START HOPE practice modification HOPE TERNARY : =====
+# HOPE practice>   | Conditional Expr Expr Expr
+# ===== END HOPE practice  =====
+
   | Fun (List {key: String, value: Type}) Type Expr
   | Call Expr (List Expr)
   | Record (List {key: String, value: Expr})
@@ -35,6 +40,14 @@ type Stmt
   | ExprStmt Expr
   | Block (List Stmt)
   | If Expr Stmt Stmt
-  | While Expr Stmt;
+  | While Expr Stmt; # remove ';'
+
+# ===== START HOPE practice modification HOPE do-while, for loop, break and continue : =====  
+# HOPE practice>   | While Expr Stmt
+# HOPE practice>   | DoWhile Stmt Expr
+# HOPE practice>   | For Stmt Expr Expr Stmt
+# HOPE practice>   | Break
+# HOPE practice>   | Continue;
+# ===== END HOPE practice =====
 
 type Program = Program (List Stmt);

@@ -196,6 +196,19 @@ let evalExpr expr env store =
             };
       };
 
+# ===== HOPE practice modification for TERNARY =====
+# IF extending, remove "# HOPE practice modification> " from each line below.
+# HOPE practice modification>     Conditional condition yes no =>
+# HOPE practice modification>       match evalExpr condition env store {
+# HOPE practice modification>         Err e => Err e;
+# HOPE practice modification>         Ok c => match c.value {
+# HOPE practice modification>           BoolValue b => if b then evalExpr yes env c.store
+# HOPE practice modification>                          else evalExpr no env c.store;
+# HOPE practice modification>           _ => invalid "ternary condition is not a boolean";
+# HOPE practice modification>         };
+# HOPE practice modification>       };
+# HOPE practice modification> 
+# ===== END practice modification =====
     Fun params _ body =>                                           # E-Fun
       Ok ({ value = ClosureValue (map (fn p => p.key) params) body env, store = store });
 
@@ -252,73 +265,191 @@ let evalExpr expr env store =
 # ---------------------------------------------------------------
 
 # execSequence: S-SeqEmpty and S-SeqCons (execOne is handed in, same trick as checkSequence)
+# ===== HOPE practice modification for ELSE IF + DO-WHILE + FOR + BREAK / CONTINUE =====
+# IF extending, remove "# HOPE practice modification> " from each line below.
+# HOPE practice modification> # Internal result carries normal completion or a loop-control signal.
+# HOPE practice modification> type Flow = NormalFlow | BreakFlow | ContinueFlow;
+# HOPE practice modification> let completed env store = Ok ({ env = env, store = store, flow = NormalFlow });
+# HOPE practice modification> 
+# HOPE practice modification> let execFlowSequence execOne stmts env store =
+# HOPE practice modification>   match stmts {
+# HOPE practice modification>     [] => completed env store;
+# HOPE practice modification>     stmt :: rest => match execOne stmt env store {
+# HOPE practice modification>       Err e => Err e;
+# HOPE practice modification>       Ok r => if r.flow == NormalFlow then execFlowSequence execOne rest r.env r.store
+# HOPE practice modification>               else Ok r;
+# HOPE practice modification>     };
+# HOPE practice modification>   };
+# HOPE practice modification> 
+# HOPE practice modification> let execFlow stmt env store =
+# HOPE practice modification>   match stmt {
+# HOPE practice modification>     Break => Ok ({ env = env, store = store, flow = BreakFlow });
+# HOPE practice modification>     Continue => Ok ({ env = env, store = store, flow = ContinueFlow });
+# HOPE practice modification>     Let name init =>
+# HOPE practice modification>       if isLocal name env then
+# HOPE practice modification>         invalid (joinStrings ["'", name, "' is already declared in this scope"])
+# HOPE practice modification>       else match evalExpr init env store {
+# HOPE practice modification>         Err e => Err e;
+# HOPE practice modification>         Ok r => let cell = allocate r.value r.store in
+# HOPE practice modification>                 completed (extend name cell.loc env) cell.store;
+# HOPE practice modification>       };
+# HOPE practice modification>     LetAnn name _ init => execFlow (Let name init) env store;
+# HOPE practice modification>     ExprStmt e => match evalExpr e env store {
+# HOPE practice modification>       Err err => Err err;
+# HOPE practice modification>       Ok r => completed env r.store;
+# HOPE practice modification>     };
+# HOPE practice modification>     Block stmts => match execFlowSequence execFlow stmts (pushScope env) store {
+# HOPE practice modification>       Err e => Err e;
+# HOPE practice modification>       Ok r => Ok ({ env = env, store = r.store, flow = r.flow });
+# HOPE practice modification>     };
+# HOPE practice modification>     If condition thenBlock elseBlock => match evalExpr condition env store {
+# HOPE practice modification>       Err e => Err e;
+# HOPE practice modification>       Ok c => match c.value {
+# HOPE practice modification>         BoolValue b => if b then execFlow thenBlock env c.store
+# HOPE practice modification>                        else execFlow elseBlock env c.store;
+# HOPE practice modification>         _ => invalid "if condition is not a boolean";
+# HOPE practice modification>       };
+# HOPE practice modification>     };
+# HOPE practice modification>     While condition body => match evalExpr condition env store {
+# HOPE practice modification>       Err e => Err e;
+# HOPE practice modification>       Ok c => match c.value {
+# HOPE practice modification>         BoolValue b =>
+# HOPE practice modification>           if b then match execFlow body env c.store {
+# HOPE practice modification>             Err e => Err e;
+# HOPE practice modification>             Ok r => if r.flow == BreakFlow then completed env r.store
+# HOPE practice modification>                     else execFlow (While condition body) env r.store;
+# HOPE practice modification>           }
+# HOPE practice modification>           else completed env c.store;
+# HOPE practice modification>         _ => invalid "while condition is not a boolean";
+# HOPE practice modification>       };
+# HOPE practice modification>     };
+# HOPE practice modification>     DoWhile body condition => match execFlow body env store {
+# HOPE practice modification>       Err e => Err e;
+# HOPE practice modification>       Ok r =>
+# HOPE practice modification>         if r.flow == BreakFlow then completed env r.store
+# HOPE practice modification>         else match evalExpr condition env r.store {
+# HOPE practice modification>           Err e => Err e;
+# HOPE practice modification>           Ok c => match c.value {
+# HOPE practice modification>             BoolValue b => if b then execFlow (DoWhile body condition) env c.store
+# HOPE practice modification>                            else completed env c.store;
+# HOPE practice modification>             _ => invalid "do-while condition is not a boolean";
+# HOPE practice modification>           };
+# HOPE practice modification>         };
+# HOPE practice modification>     };
+# HOPE practice modification>     For init condition update body => match execFlow init (pushScope env) store {
+# HOPE practice modification>       Err e => Err e;
+# HOPE practice modification>       Ok initial =>
+# HOPE practice modification>         if initial.flow != NormalFlow then invalid "invalid for initializer"
+# HOPE practice modification>         else
+# HOPE practice modification>           let loop currentStore =
+# HOPE practice modification>             match evalExpr condition initial.env currentStore {
+# HOPE practice modification>               Err e => Err e;
+# HOPE practice modification>               Ok c => match c.value {
+# HOPE practice modification>                 BoolValue b =>
+# HOPE practice modification>                   if b then match execFlow body initial.env c.store {
+# HOPE practice modification>                     Err e => Err e;
+# HOPE practice modification>                     Ok r =>
+# HOPE practice modification>                       if r.flow == BreakFlow then completed env r.store
+# HOPE practice modification>                       else match evalExpr update initial.env r.store {
+# HOPE practice modification>                         Err e => Err e;
+# HOPE practice modification>                         Ok u => loop u.store;
+# HOPE practice modification>                       };
+# HOPE practice modification>                   }
+# HOPE practice modification>                   else completed env c.store;
+# HOPE practice modification>                 _ => invalid "for condition is not a boolean";
+# HOPE practice modification>               };
+# HOPE practice modification>             }
+# HOPE practice modification>           in loop initial.store;
+# HOPE practice modification>     };
+# HOPE practice modification>   };
+# HOPE practice modification> 
+# HOPE practice modification> # Keep the original public execStmt result shape.
+# HOPE practice modification> let execStmt stmt env store =
+# HOPE practice modification>   match execFlow stmt env store {
+# HOPE practice modification>     Err e => Err e;
+# HOPE practice modification>     Ok r => if r.flow == NormalFlow then Ok ({ env = r.env, store = r.store })
+# HOPE practice modification>             else invalid "loop control outside loop";
+# HOPE practice modification>   };
+# HOPE practice modification> 
+# HOPE practice modification> # Original sequence interface retained for callers of execStmt.
+# ===== END of practice modification =====
 let execSequence execOne stmts env store =
   match stmts {
-    [] => Ok ({ env = env, store = store });                       # S-SeqEmpty
-    stmt :: rest =>                                                # S-SeqCons
-      match execOne stmt env store {
-        Err e => Err e;
-        Ok r => execSequence execOne rest r.env r.store;
-      };
+# ===== HOPE practice modification SUPPORTING CHANGE =====
+    [] => Ok ({ env = env, store = store });                       # S-SeqEmpty # IF extending, comment out this line
+    stmt :: rest =>                                                # S-SeqCons # IF extending, comment out this line
+      match execOne stmt env store { # IF extending, comment out this line
+        Err e => Err e; # IF extending, comment out this line
+        Ok r => execSequence execOne rest r.env r.store; # IF extending, comment out this line
+      }; # IF extending, comment out this line
+# IF extending, remove "# HOPE practice modification> " from each line below.
+# HOPE practice modification>     [] => Ok ({ env = env, store = store });
+# HOPE practice modification>     stmt :: rest => match execOne stmt env store {
+# HOPE practice modification>       Err e => Err e;
+# HOPE practice modification>       Ok r => execSequence execOne rest r.env r.store;
+# HOPE practice modification>     };
+# ===== END of practice modification =====
   };
 
-let execStmt stmt env store =
-  match stmt {
-    Let name init =>                                               # S-Let
-      if isLocal name env then                                     # duplicate checked BEFORE the initializer
-        invalid (joinStrings ["'", name, "' is already declared in this scope"])
-      else
-        match evalExpr init env store {
-          Err e => Err e;
-          Ok r =>
-            let cell = allocate r.value r.store in
-            Ok ({ env = extend name cell.loc env, store = cell.store });
-        };
+# ===== HOPE practice modification for ELSE IF =====
+let execStmt stmt env store = # IF extending, comment out this line
+  match stmt { # IF extending, comment out this line
+    Let name init =>                                               # S-Let # IF extending, comment out this line
+      if isLocal name env then                                     # duplicate checked BEFORE the initializer # IF extending, comment out this line
+        invalid (joinStrings ["'", name, "' is already declared in this scope"]) # IF extending, comment out this line
+      else # IF extending, comment out this line
+        match evalExpr init env store { # IF extending, comment out this line
+          Err e => Err e; # IF extending, comment out this line
+          Ok r => # IF extending, comment out this line
+            let cell = allocate r.value r.store in # IF extending, comment out this line
+            Ok ({ env = extend name cell.loc env, store = cell.store }); # IF extending, comment out this line
+        }; # IF extending, comment out this line
 
-    LetAnn name _ init => execStmt (Let name init) env store;      # S-LetAnn (annotations do nothing at runtime)
+    LetAnn name _ init => execStmt (Let name init) env store;      # S-LetAnn (annotations do nothing at runtime) # IF extending, comment out this line
 
-    ExprStmt e =>                                                  # S-ExprStmt
-      match evalExpr e env store {
-        Err err => Err err;
-        Ok r => Ok ({ env = env, store = r.store });
-      };
+    ExprStmt e =>                                                  # S-ExprStmt # IF extending, comment out this line
+      match evalExpr e env store { # IF extending, comment out this line
+        Err err => Err err; # IF extending, comment out this line
+        Ok r => Ok ({ env = env, store = r.store }); # IF extending, comment out this line
+      }; # IF extending, comment out this line
 
-    Block stmts =>                                                 # S-Block: drop local bindings, KEEP the store
-      match execSequence execStmt stmts (pushScope env) store {
-        Err e => Err e;
-        Ok r => Ok ({ env = env, store = r.store });
-      };
+    Block stmts =>                                                 # S-Block: drop local bindings, KEEP the store # IF extending, comment out this line
+      match execSequence execStmt stmts (pushScope env) store { # IF extending, comment out this line
+        Err e => Err e; # IF extending, comment out this line
+        Ok r => Ok ({ env = env, store = r.store }); # IF extending, comment out this line
+      }; # IF extending, comment out this line
 
-    If condition thenBlock elseBlock =>                            # S-IfTrue / S-IfFalse
-      match evalExpr condition env store {
-        Err e => Err e;
-        Ok c =>
-          match c.value {
-            BoolValue b =>
-              if b then execStmt thenBlock env c.store else execStmt elseBlock env c.store;
-            _ => invalid "if condition is not a boolean";
-          };
-      };
+    If condition thenBlock elseBlock =>                            # S-IfTrue / S-IfFalse # IF extending, comment out this line
+      match evalExpr condition env store { # IF extending, comment out this line
+        Err e => Err e; # IF extending, comment out this line
+        Ok c => # IF extending, comment out this line
+          match c.value { # IF extending, comment out this line
+            BoolValue b => # IF extending, comment out this line
+              if b then execStmt thenBlock env c.store else execStmt elseBlock env c.store; # IF extending, comment out this line
+            _ => invalid "if condition is not a boolean"; # IF extending, comment out this line
+          }; # IF extending, comment out this line
+      }; # IF extending, comment out this line
 
-    While condition body =>                                        # S-WhileFalse / S-WhileTrue
-      match evalExpr condition env store {
-        Err e => Err e;
-        Ok c =>
-          match c.value {
-            BoolValue b =>
-              if b then
-                (match execStmt body env c.store {
-                  Err e => Err e;
-                  Ok r => execStmt (While condition body) env r.store;
-                })
-              else
-                Ok ({ env = env, store = c.store });
-            _ => invalid "while condition is not a boolean";
-          };
-      };
-  };
+    While condition body =>                                        # S-WhileFalse / S-WhileTrue # IF extending, comment out this line
+      match evalExpr condition env store { # IF extending, comment out this line
+        Err e => Err e; # IF extending, comment out this line
+        Ok c => # IF extending, comment out this line
+          match c.value { # IF extending, comment out this line
+            BoolValue b => # IF extending, comment out this line
+              if b then # IF extending, comment out this line
+                (match execStmt body env c.store { # IF extending, comment out this line
+                  Err e => Err e; # IF extending, comment out this line
+                  Ok r => execStmt (While condition body) env r.store; # IF extending, comment out this line
+                }) # IF extending, comment out this line
+              else # IF extending, comment out this line
+                Ok ({ env = env, store = c.store }); # IF extending, comment out this line
+            _ => invalid "while condition is not a boolean"; # IF extending, comment out this line
+          }; # IF extending, comment out this line
+      }; # IF extending, comment out this line
+  }; # IF extending, comment out this line
 
 # execProgram :: Program -> Result Execution RuntimeError            (S-Program)
+# ===== END of practice modification =====
 let execProgram program =
   match program {
     Program stmts =>

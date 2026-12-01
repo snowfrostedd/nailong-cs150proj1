@@ -220,6 +220,25 @@ let checkExpr expr env =
           };
       };
 
+# ===== HOPE practice modification for TERNARY =====
+# IF extending, remove "# HOPE practice modification> " from each line below.
+# HOPE practice modification>     Conditional condition yes no =>
+# HOPE practice modification>       match checkExpr condition env {
+# HOPE practice modification>         Err e => Err e;
+# HOPE practice modification>         Ok t =>
+# HOPE practice modification>           if t != BooleanType then typeError "ternary condition must be boolean"
+# HOPE practice modification>           else match checkExpr yes env {
+# HOPE practice modification>             Err e => Err e;
+# HOPE practice modification>             Ok yt => match checkExpr no env {
+# HOPE practice modification>               Err e => Err e;
+# HOPE practice modification>               Ok nt => if typesEqual yt nt then Ok yt
+# HOPE practice modification>                        else typeError "ternary branches must have equal types";
+# HOPE practice modification>             };
+# HOPE practice modification>           };
+# HOPE practice modification>       };
+# HOPE practice modification> 
+# ===== END of practice modification =====
+
     Fun params returnType body =>                                  # T-Fun
       match checkWellFormed (FunType params returnType) {
         Err e => Err e;
@@ -307,8 +326,19 @@ let checkSequence checkOne stmts env =
   };
 
 # checkStmt :: Stmt -> TypeEnv -> Result TypeEnv TypeError
-let checkStmt stmt env =
+
+# ===== HOPE practice modification for BREAK / CONTINUE =====
+let checkStmt stmt env = # IF extending, comment out this line
+# IF extending, remove "# HOPE practice modification> " from each line below.
+# HOPE practice modification> let checkStmtAt depth stmt env =
+# ===== end of practice modification =====
   match stmt {
+# ===== HOPE practice modification for BREAK / CONTINUE =====
+# IF extending, remove "# HOPE practice modification> " from each line below.
+# HOPE practice modification>     Break => if depth > 0 then Ok env else typeError "break outside loop";
+# HOPE practice modification>     Continue => if depth > 0 then Ok env else typeError "continue outside loop";
+# HOPE practice modification> 
+# ===== end of practice modification =====
     Let name init =>                                               # T-Let
       match checkExpr init env {
         Err e => Err e;
@@ -343,7 +373,11 @@ let checkStmt stmt env =
       };
 
     Block stmts =>                                                 # T-Block (always restores env)
-      match checkSequence checkStmt stmts (pushScope env) {
+# ===== HOPE practice modification for BREAK / CONTINUE =====
+      match checkSequence checkStmt stmts (pushScope env) { # IF extending, comment out this line
+# IF extending, remove "# HOPE practice modification> " from each line below.
+# HOPE practice modification>       match checkSequence (checkStmtAt depth) stmts (pushScope env) {
+# ===== end of practice modification =====
         Err e => Err e;
         Ok _ => Ok env;
       };
@@ -355,14 +389,52 @@ let checkStmt stmt env =
           if conditionType != BooleanType then
             typeError (joinStrings ["an if condition must be boolean, not ", showType conditionType])
           else
-            match checkStmt thenBlock env {
+# ===== HOPE practice modification for BREAK / CONTINUE =====
+            match checkStmt thenBlock env { # IF extending, comment out this line
+# IF extending, remove "# HOPE practice modification> " from each line below.
+# HOPE practice modification>             match checkStmtAt depth thenBlock env {
+# ===== END of practice modification =====
               Err e => Err e;
               Ok _ =>
-                match checkStmt elseBlock env {
+# ===== HOPE practice modification for ELSE IF + BREAK / CONTINUE =====
+                match checkStmt elseBlock env { # IF extending, comment out this line
+# IF extending, remove "# HOPE practice modification> " from each line below.
+# HOPE practice modification>                 match checkStmtAt depth elseBlock env {
+# ===== END of practice modification =====
                   Err e => Err e;
                   Ok _ => Ok env;
                 };
             };
+# ===== HOPE practice modification for DO-WHILE + FOR + BREAK / CONTINUE =====
+# IF extending, remove "# HOPE practice modification> " from each line below.
+# HOPE practice modification>       };
+# HOPE practice modification> 
+# HOPE practice modification>     For init condition update body =>
+# HOPE practice modification>       match checkStmtAt depth init (pushScope env) {
+# HOPE practice modification>         Err e => Err e;
+# HOPE practice modification>         Ok loopEnv => match checkExpr condition loopEnv {
+# HOPE practice modification>           Err e => Err e;
+# HOPE practice modification>           Ok t =>
+# HOPE practice modification>             if t != BooleanType then typeError "for condition must be boolean"
+# HOPE practice modification>             else match checkExpr update loopEnv {
+# HOPE practice modification>               Err e => Err e;
+# HOPE practice modification>               Ok _ => match checkStmtAt (depth + 1) body loopEnv {
+# HOPE practice modification>                 Err e => Err e;
+# HOPE practice modification>                 Ok _ => Ok env;
+# HOPE practice modification>               };
+# HOPE practice modification>             };
+# HOPE practice modification>         };
+# HOPE practice modification>       };
+# HOPE practice modification> 
+# HOPE practice modification>     DoWhile body condition =>
+# HOPE practice modification>       match checkStmtAt (depth + 1) body env {
+# HOPE practice modification>         Err e => Err e;
+# HOPE practice modification>         Ok _ => match checkExpr condition env {
+# HOPE practice modification>           Err e => Err e;
+# HOPE practice modification>           Ok t => if t == BooleanType then Ok env
+# HOPE practice modification>                   else typeError "do-while condition must be boolean";
+# HOPE practice modification>         };
+# ===== END of practice modification =====
       };
 
     While condition body =>                                        # T-While
@@ -372,12 +444,21 @@ let checkStmt stmt env =
           if conditionType != BooleanType then
             typeError (joinStrings ["a while condition must be boolean, not ", showType conditionType])
           else
-            match checkStmt body env {
+# ===== HOPE practice modification for BREAK / CONTINUE =====
+            match checkStmt body env { # IF extending, comment out this line
+# IF extending, remove "# HOPE practice modification> " from each line below.
+# HOPE practice modification>             match checkStmtAt (depth + 1) body env {
+# ===== END of practice modification =====
               Err e => Err e;
               Ok _ => Ok env;
             };
       };
   };
+# ===== HOPE practice modification for BREAK / CONTINUE =====
+# IF extending, remove "# HOPE practice modification> " from each line below.
+# HOPE practice modification> 
+# HOPE practice modification> let checkStmt stmt env = checkStmtAt 0 stmt env;
+# ===== END of practice modification =====
 
 let checkStmts stmts env = checkSequence checkStmt stmts env;
 
