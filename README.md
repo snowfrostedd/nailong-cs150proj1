@@ -1,66 +1,115 @@
-# MiniTS interpreter (KLang, `func-dynamic`)
+# MiniTS Interpreter
 
-`dialect.txt` contains `func-dynamic`.
+An interpreter for MiniTS, a small statically typed imperative language, written in KLang
+(`func-dynamic` dialect, declared in `dialect.txt`). It covers the full pipeline: a text-based
+parser, a static type checker, and an evaluator with mutable variables, closures, and records.
 
-## Files
+## Project layout
 
-| File | What it holds | Spec section |
+| File | Contents | Spec section |
 |---|---|---|
-| `common.kl` | `Result`, `assert`, `not`, list helpers, scope (environment) helpers. `Option` is built into KLang, so its definition is commented out here | helper file |
-| `syntax.kl` | the AST (types, expressions, statements) | 2 |
-| `parser.kl` | text-based parser combinators + the grammar | 2 |
-| `checker.kl` | the static type checker | 3 |
-| `eval.kl` | values, store, expression and statement evaluation | 4, 5 |
-| `minits.kl` | `run` and `getGlobal` | 6 |
-| `tests.kl` | the original test suite (201 asserts) followed by an additional suite (79 checks) and a summary | 6 |
+| `common.kl` | Shared helpers: `Result`, `assert`, `not`, list helpers, scope (environment) helpers | helper file |
+| `syntax.kl` | AST definitions (types, expressions, statements) | 2 |
+| `parser.kl` | Text-based parser combinators and the MiniTS grammar | 2 |
+| `checker.kl` | Static type checker | 3 |
+| `eval.kl` | Values, store, expression and statement evaluation | 4, 5 |
+| `minits.kl` | Public interface: `run` and `getGlobal` | 6 |
+| `tests.kl` | Test suite (parser, checker, evaluator, end-to-end) | 6 |
 
-Each file `include`s the one before it (`common <- syntax <- parser <- checker <- eval <- minits <- tests`).
-`tests.kl` includes `minits.kl` a second time at the start of the additional suite; KLang accepts this.
+Each file `include`s the one before it, forming a chain:
+`common <- syntax <- parser <- checker <- eval <- minits <- tests`.
+Running `tests.kl` therefore loads the whole project.
 
-## How to run the tests
+## Running the tests
 
-Run `tests.kl` with the `func-dynamic` dialect, the same way you run your lab files
-(in the KLang IDE, or with the KLang command-line tool: `<klang-command> tests.kl`).
+1. Keep all `.kl` files in the same folder.
+2. Run `tests.kl` with the `func-dynamic` dialect, either in the KLang IDE or from the
+   command line:
 
-The file has two parts and runs both in one go.
+   ```
+   <klang-command> tests.kl
+   ```
 
-**Part 1: original suite (201 asserts).** Each test is `assert "name" (condition);`.
-* On the first failure it prints `FAIL: <test name>` and exits with status 1, so nothing after it runs.
-* If every assert passes it prints `Original test suite: 201/201 PASSED`.
+The suite has two parts, both run in a single execution.
 
-**Part 2: additional suite (79 checks, `extraCheck1` to `extraCheck79`).**
-* Each check that fails prints its own `FAIL: <description>` line, and the remaining checks still run.
-* After all checks, one final `assert "additional suite"` exits with status 1 if any check failed.
-  Otherwise it prints `Additional test suite: 79/79 PASSED`.
+**Part 1: main suite (201 assertions).** Each test is written `assert "name" (condition);`.
+The run stops at the first failure, printing `FAIL: <test name>` and exiting with status 1.
+If every assertion passes, it prints:
 
-If both parts pass, the file ends with a summary banner and the line `ALL TESTS PASSED SUCCESSFULLY`.
-The counts in the banner (201, 79, 280) are fixed text. They are only reached when no assert has exited,
-so seeing the banner means everything passed.
+```
+Original test suite: 201/201 PASSED
+```
 
-Phase 1 (parser + checker) is the parser and checker groups in the original suite (and checks 1 to 38 of the
-additional suite); Phase 2 adds the evaluation groups. If the IDE hits its runtime limit, comment out part of
-`tests.kl` and run it in pieces.
+**Part 2: additional suite (79 checks).** Each failing check prints its own
+`FAIL: <description>` line and the remaining checks still run. A final assertion exits with
+status 1 if any check failed; otherwise it prints:
 
-## Changes made to get the tests running in KLang
+```
+Additional test suite: 79/79 PASSED
+```
 
-These are already in the files; they are listed so you can explain them.
+When both parts pass, the run ends with a summary and the line:
 
-| File | Change | Why |
-|---|---|---|
-| `common.kl` | `type Option t = Some t \| None;` is commented out | `Option` already exists in KLang, so defining it again clashes. `Result` is still defined here |
-| `eval.kl` | Float comparisons in `applyBinary` use `<.`, `<=.`, `>.`, `>=.` instead of `<`, `<=`, `>`, `>=` | In KLang the plain comparison operators are for `Int`; numbers in MiniTS are `Float`. Float equality (`==`, `!=`) is unchanged |
-| `parser.kl` | New `arrowBody` parser, used as the body of an arrow function in `arrowFunction` | The spec says an arrow body that is a record literal must be parenthesized. `arrowBody` skips whitespace and fails with `Record arrow body must be parenthesized` if the body starts with `{`. So `(): {} => {}` is rejected and `(): {} => ({})` is accepted |
-| `tests.kl` | Output line of the original suite changed to `Original test suite: 201/201 PASSED`; additional suite and summary banner added | Extra checks of parser edge cases, type-checker edge cases, evaluation order, closures and the store, stage ordering and runtime errors |
+```
+ALL TESTS PASSED SUCCESSFULLY
+```
 
-### What the additional suite covers
+The counts in the summary are fixed text, printed only after every assertion has passed.
 
-| Checks | Area |
-|---|---|
-| 1 to 24 | Parser edge cases: record arrow bodies, keyword-prefix names, reserved words as parameter or field names, split `=>` and `<=`, comment inside an operator, malformed numbers, trailing commas, missing annotations, field assignment, unbraced `if`, comments at end of input and inside strings, tiny and non-finite number literals |
-| 25 to 38 | Type checker: later bindings are invisible to earlier closures, shadowing with annotations, duplicates inside nested annotations, function and record type equality, `null` vs record, short-circuit operands still checked, unselected branches |
-| 39 to 58 | Evaluation: Float comparisons, signed zero, left-to-right order, callee before arguments, lexical scope, record immutability, effects of false conditions, mutual recursion through assignment, shared closure state |
-| 59 to 75 | Which stage fails first (parse, then type, then runtime), division by zero reached or skipped, defensive runtime errors on hand-built ASTs |
-| 76 to 79 | Regression smoke tests of the main spec examples |
+**Runtime limit.** The full suite is large (about 280 tests, each parsing and often type-checking
+and executing a whole program). If the IDE's runtime limit is reached, raise the limit or comment
+out part of `tests.kl` and run it in sections (parser, checker, evaluator).
+
+## What the tests check
+
+### Parser (Phase 1)
+- Empty program, empty blocks, empty records, zero-parameter functions
+- Leading and trailing whitespace, and `//` comments between grammar elements and at end of input
+- Keyword boundaries (`letter` is an identifier, not `let` followed by `ter`) and reserved words
+  rejected as identifiers, parameter names, and field names
+- Operator precedence, left-associative binary operators, right-associative assignment,
+  chained postfix calls and field accesses
+- Longest-match operators (`===`, `!==`, `=>`, `<=`, `>=`, `&&`, `||`) and rejection of split
+  operators such as `= = =`
+- Arrow functions versus parenthesized expressions (backtracking), and the rule that a record
+  literal arrow body must be parenthesized
+- String escapes (`\"`, `\\`, `\n`, `\r`, `\t`), concatenation, and rejection of unknown escapes,
+  raw newlines, and unterminated strings
+- Number literals, including malformed and non-finite values
+- Rejection of invalid characters and trailing non-comment text
+- Line and column positions in parse errors
+
+### Type checker (Phase 1)
+- Every typing rule: literals, variables, assignment, unary and binary operators, functions,
+  calls, records, field access, `let` (with and without annotations), blocks, `if`, `while`,
+  and whole programs
+- Record type equality independent of field order; function type equality ignoring parameter names
+- Well-formed annotations: duplicate record fields and duplicate parameter names are rejected
+- Scoping: shadowing in nested scopes is allowed, duplicates in one scope are rejected, a block
+  restores the incoming environment, and `let x = x + 1` refers to an outer `x` or is an
+  unbound-variable error
+- Both operands of `&&` and `||`, both branches of `if`, and every loop body are checked
+- Rejected programs: type mismatches, non-boolean conditions, wrong arity, non-function calls,
+  missing fields, unbound variables, annotation mismatches
+
+### Evaluator (Phase 2)
+- All examples from the specification (factorial, counters, `makeAdder`, escaping closures,
+  lexical scope and shadowing, higher-order functions, composition, functions stored in records)
+- Environment/store behavior: closures capture locations, parameters get fresh locations,
+  parameter assignment does not affect the caller's variable, blocks discard bindings but keep
+  store updates
+- Short-circuit `&&` and `||` (skipped operands have no effects)
+- Left-to-right evaluation of call arguments and record fields, and callee-before-arguments
+- Effects in a false loop condition, and fresh locations for each loop iteration
+- Every operator, including Float comparisons, signed zero, and division by zero (reached and skipped)
+- Recursion through assignment to a declared function variable
+- Defensive runtime errors on hand-built, unchecked ASTs (invalid operand shapes, unbound names,
+  wrong arity, missing fields, duplicate declarations), including the required check order
+
+### End to end
+- `run` performs parse, then type check, then execution, stopping at the first failing stage
+- Parse, type, and runtime errors are distinguishable
+- `getGlobal` reads current store values and returns `None` for absent or block-local names
 
 ## Public interface
 
@@ -76,5 +125,19 @@ run          : String -> Result Execution Error             (minits.kl)
 getGlobal    : Execution -> String -> Option Value
 ```
 
-Pairs such as `(Value, Store)` are written as records (`{ value = ..., store = ... }`), which the spec allows.
-`Result` is `Ok a | Err e`, defined in `common.kl`. `Option` (`Some a | None`) is KLang's built-in type.
+Pairs such as `(Value, Store)` are represented as records (`{ value = ..., store = ... }`).
+`Result` is `Ok a | Err e` and is defined in `common.kl`; `Option` (`Some a | None`) is KLang's
+built-in type.
+
+## Implementation notes
+
+- **Numbers are Floats.** Arithmetic uses KLang's dotted Float operators (`+.`, `-.`, `*.`, `/.`)
+  and comparisons use `<.`, `<=.`, `>.`, `>=.`. Float equality uses `==` and `!=`.
+- **Parser state** is a record holding the source, offset, line, and column. Backtracking works
+  by keeping the earlier state, since parsers never mutate it.
+- **Record arrow bodies.** `arrowBody` rejects an unparenthesized `{` as an arrow body, so
+  `(): {} => {}` is an error and `(): {} => ({})` is accepted.
+- **Environment and store.** Environments map names to integer locations; the store maps
+  locations to values and tracks the next free location, so locations are never reused.
+- **Includes.** `tests.kl` includes `minits.kl` again at the start of the additional suite;
+  KLang accepts the repeated include.
